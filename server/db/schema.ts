@@ -769,6 +769,49 @@ export function createTables(db: Database.Database): void {
     UPDATE models SET sort_order = 2 WHERE id = 'claude:sonnet'      AND sort_order = 1;
   `);
 
+  // Migration: `legacy` marks a superseded version of a tier. The model picker folds
+  // these behind a "show older versions" toggle instead of listing every generation,
+  // so the list stays readable as providers keep shipping.
+  try {
+    db.exec('ALTER TABLE models ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0');
+  } catch { /* exists */ }
+
+  // Migration: promote claude:sonnet to Sonnet 5 and shift the previous version (4.6)
+  // down to a sonnet-legacy tier, mirroring the opus and fable rollovers above. Guarded
+  // on the outgoing flag so it runs once and never clobbers a custom pick; the
+  // sonnet-legacy row itself comes from the seed's INSERT OR IGNORE loop.
+  db.exec(`
+    UPDATE models
+      SET cli_flag = 'claude-sonnet-5', label = 'Claude Sonnet 5'
+      WHERE id = 'claude:sonnet' AND cli_flag = 'claude-sonnet-4-6';
+  `);
+
+  // Migration: promote claude:opus to Opus 5.5 and shift the previous version (5)
+  // down to the opus-legacy tier, the same rollover the tier already went through for
+  // 4.7 and 4.8 above. Both updates are guarded on the outgoing flag so they run once
+  // and never clobber a value the user picked.
+  db.exec(`
+    UPDATE models
+      SET cli_flag = 'claude-opus-5', label = 'Claude Opus 5 (Legacy)'
+      WHERE id = 'claude:opus-legacy' AND cli_flag = 'claude-opus-4-8';
+    UPDATE models
+      SET cli_flag = 'claude-opus-5-5', label = 'Claude Opus 5.5'
+      WHERE id = 'claude:opus' AND cli_flag = 'claude-opus-5';
+  `);
+
+  // Migration: regroup the Claude tiers so the current versions hold slots 0-3 and the
+  // legacy tiers sit below them, then flag every superseded row. Each sort_order update
+  // is guarded on the seeded value it replaces, so a hand-reordered list is left alone;
+  // every statement is scoped to one id, so they cannot collide with each other.
+  db.exec(`
+    UPDATE models SET sort_order = 4 WHERE id = 'claude:fable-legacy' AND sort_order = 1;
+    UPDATE models SET sort_order = 5 WHERE id = 'claude:opus-legacy'  AND sort_order = 4;
+    UPDATE models SET sort_order = 3 WHERE id = 'claude:haiku'        AND sort_order = 5;
+    UPDATE models SET sort_order = 1 WHERE id = 'claude:opus'         AND sort_order = 3;
+    UPDATE models SET legacy = 1
+      WHERE id IN ('claude:fable-legacy', 'claude:opus-legacy', 'claude:sonnet-legacy');
+  `);
+
   // ─── Attachments table ───
   db.exec(`
     CREATE TABLE IF NOT EXISTS attachments (

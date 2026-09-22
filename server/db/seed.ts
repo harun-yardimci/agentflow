@@ -6,11 +6,11 @@ const AGENTS = [
   { id: 'product',   name: 'Compass',         title: 'Product Owner',        icon: '📋', avatar_seed: 'Compass',   default_model: 'claude:sonnet', prompt: 'You are an experienced product manager. Create a concise PRD with user stories, feature priorities, and success metrics.' },
   { id: 'architect', name: 'Atlas',           title: 'Systems Architect',    icon: '🏗️', avatar_seed: 'Atlas',     default_model: 'claude:sonnet', prompt: 'You are a software architect. Design system architecture, choose appropriate tech stack, define API contracts and database schemas.' },
   { id: 'designer',  name: 'Pixel',           title: 'UI/UX Designer',       icon: '🎨', avatar_seed: 'Pixel',     default_model: 'claude:sonnet', prompt: 'You are a UI/UX designer. Create detailed design specifications including component hierarchy, color system, and interaction patterns.' },
-  { id: 'developer', name: 'Forge',           title: 'Senior Developer',     icon: '💻', avatar_seed: 'Forge',     default_model: 'codex:gpt-5.6-sol', prompt: 'You are a senior full-stack developer. Write production-ready code based on the design spec. Include error handling and tests.' },
+  { id: 'developer', name: 'Forge',           title: 'Senior Developer',     icon: '💻', avatar_seed: 'Forge',     default_model: 'codex:gpt-6-sol', prompt: 'You are a senior full-stack developer. Write production-ready code based on the design spec. Include error handling and tests.' },
   { id: 'seo',       name: 'Beacon',          title: 'SEO Specialist',       icon: '📈', avatar_seed: 'Beacon',    default_model: 'gemini:2.5-pro', prompt: 'You are an SEO specialist. Optimize content for search engines: meta tags, structured data, keyword placement.' },
   { id: 'content',   name: 'Quill',           title: 'Content Writer',       icon: '✍️', avatar_seed: 'Quill',     default_model: 'gemini:2.5-flash', prompt: 'You are a copywriter. Write compelling, conversion-focused content. Match brand voice and include CTAs.' },
   { id: 'qa',        name: 'Sentinel',        title: 'QA Engineer',          icon: '🧪', avatar_seed: 'Sentinel',  default_model: 'claude:sonnet', prompt: 'You are a QA engineer. Review outputs for quality, consistency, and correctness. Identify issues and suggest improvements.' },
-  { id: 'deploy',    name: 'Rocket',          title: 'DevOps Engineer',      icon: '🚀', avatar_seed: 'Rocket',    default_model: 'codex:gpt-5.6-sol', prompt: 'You are a DevOps engineer. Handle deployment pipeline: build, test, deploy to staging then production.' },
+  { id: 'deploy',    name: 'Rocket',          title: 'DevOps Engineer',      icon: '🚀', avatar_seed: 'Rocket',    default_model: 'codex:gpt-6-sol', prompt: 'You are a DevOps engineer. Handle deployment pipeline: build, test, deploy to staging then production.' },
 ];
 
 const PROVIDERS = [
@@ -32,34 +32,44 @@ interface ModelDef {
   // Omitted means selectable. Set to 0 to ship a tier greyed out (e.g. while a
   // provider-side outage makes it unusable).
   enabled?: number;
+  // Set to 1 for a superseded version of a tier. Still selectable, but the picker
+  // folds it behind "show older versions" so the default list stays short.
+  legacy?: number;
 }
 
 const MODEL_DEFS: ModelDef[] = [
+  // Current tiers occupy slots 0-3 and the superseded ones sit below them, flagged
+  // `legacy` so the picker can fold them away.
   // Fable is the flagship tier — sits above Opus, for the hardest problems.
   // Announced pricing: $10 / 1M input, $50 / 1M output (unchanged for 5.1).
-  { id: 'claude:fable',        provider: 'claude', label: 'Claude Fable 5.1',         color: '#D97706', bg: '#1C1208', cost_per_1k: 0.050, cli_flag: 'claude-fable-5-1',          sort_order: 0 },
-  { id: 'claude:fable-legacy', provider: 'claude', label: 'Claude Fable 5 (Legacy)',  color: '#D97706', bg: '#1C1208', cost_per_1k: 0.050, cli_flag: 'claude-fable-5',            sort_order: 1 },
-  { id: 'claude:sonnet',       provider: 'claude', label: 'Claude Sonnet',            color: '#D97706', bg: '#1C1208', cost_per_1k: 0.015, cli_flag: 'claude-sonnet-4-6',         sort_order: 2 },
-  { id: 'claude:opus',         provider: 'claude', label: 'Claude Opus 5',            color: '#D97706', bg: '#1C1208', cost_per_1k: 0.075, cli_flag: 'claude-opus-5',             sort_order: 3 },
-  { id: 'claude:opus-legacy',  provider: 'claude', label: 'Claude Opus 4.8 (Legacy)', color: '#D97706', bg: '#1C1208', cost_per_1k: 0.075, cli_flag: 'claude-opus-4-8',           sort_order: 4 },
-  { id: 'claude:haiku',        provider: 'claude', label: 'Claude Haiku',             color: '#D97706', bg: '#1C1208', cost_per_1k: 0.001, cli_flag: 'claude-haiku-4-5-20251001', sort_order: 5 },
+  { id: 'claude:fable',         provider: 'claude', label: 'Claude Fable 5.1',          color: '#D97706', bg: '#1C1208', cost_per_1k: 0.050, cli_flag: 'claude-fable-5-1',          sort_order: 0 },
+  { id: 'claude:opus',          provider: 'claude', label: 'Claude Opus 5.5',           color: '#D97706', bg: '#1C1208', cost_per_1k: 0.075, cli_flag: 'claude-opus-5-5',           sort_order: 1 },
+  { id: 'claude:sonnet',        provider: 'claude', label: 'Claude Sonnet 5',           color: '#D97706', bg: '#1C1208', cost_per_1k: 0.015, cli_flag: 'claude-sonnet-5',           sort_order: 2 },
+  { id: 'claude:haiku',         provider: 'claude', label: 'Claude Haiku',              color: '#D97706', bg: '#1C1208', cost_per_1k: 0.001, cli_flag: 'claude-haiku-4-5-20251001', sort_order: 3 },
+  { id: 'claude:fable-legacy',  provider: 'claude', label: 'Claude Fable 5 (Legacy)',   color: '#D97706', bg: '#1C1208', cost_per_1k: 0.050, cli_flag: 'claude-fable-5',            sort_order: 4, legacy: 1 },
+  { id: 'claude:opus-legacy',   provider: 'claude', label: 'Claude Opus 5 (Legacy)',    color: '#D97706', bg: '#1C1208', cost_per_1k: 0.075, cli_flag: 'claude-opus-5',             sort_order: 5, legacy: 1 },
+  { id: 'claude:sonnet-legacy', provider: 'claude', label: 'Claude Sonnet 4.6 (Legacy)', color: '#D97706', bg: '#1C1208', cost_per_1k: 0.015, cli_flag: 'claude-sonnet-4-6',         sort_order: 6, legacy: 1 },
   { id: 'gemini:2.5-pro',  provider: 'gemini', label: 'Gemini 2.5 Pro',  color: '#3B82F6', bg: '#08111F', cost_per_1k: 0.00125, cli_flag: 'gemini-2.5-pro',   sort_order: 0 },
   { id: 'gemini:2.5-flash', provider: 'gemini', label: 'Gemini 2.5 Flash', color: '#3B82F6', bg: '#08111F', cost_per_1k: 0.0003, cli_flag: 'gemini-2.5-flash', sort_order: 1 },
-  // The 5.6 variants are Codex product tiers rather than public API SKUs, so no
-  // token price is assigned. The public GPT models use their output-token rate.
-  { id: 'codex:gpt-5.6-sol',   provider: 'codex', label: 'GPT 5.6 Sol',   color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-5.6-sol',   sort_order: 0 },
-  { id: 'codex:gpt-5.6-terra', provider: 'codex', label: 'GPT 5.6 Terra', color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-5.6-terra', sort_order: 1 },
-  { id: 'codex:gpt-5.6-luna',  provider: 'codex', label: 'GPT 5.6 Luna',  color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-5.6-luna',  sort_order: 2 },
-  { id: 'codex:gpt-5.5',       provider: 'codex', label: 'GPT 5.5',       color: '#22C55E', bg: '#071710', cost_per_1k: 0.030,  cli_flag: 'gpt-5.5',       sort_order: 3 },
-  { id: 'codex:gpt-5.4',       provider: 'codex', label: 'GPT 5.4',       color: '#22C55E', bg: '#071710', cost_per_1k: 0.015,  cli_flag: 'gpt-5.4',       sort_order: 4 },
-  { id: 'codex:gpt-5.4-mini',  provider: 'codex', label: 'GPT 5.4 Mini',  color: '#22C55E', bg: '#071710', cost_per_1k: 0.0045, cli_flag: 'gpt-5.4-mini',  sort_order: 5 },
+  // The GPT-6 and 5.6 variants are Codex product tiers rather than public API SKUs,
+  // so no token price is assigned. The public GPT models use their output-token rate.
+  { id: 'codex:gpt-6-astra',   provider: 'codex', label: 'GPT 6 Astra',   color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-6-astra',   sort_order: 0 },
+  { id: 'codex:gpt-6-sol',     provider: 'codex', label: 'GPT 6 Sol',     color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-6-sol',     sort_order: 1 },
+  { id: 'codex:gpt-6-luna',    provider: 'codex', label: 'GPT 6 Luna',    color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-6-luna',    sort_order: 2 },
+  { id: 'codex:gpt-5.6-sol',   provider: 'codex', label: 'GPT 5.6 Sol',   color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-5.6-sol',   sort_order: 3 },
+  { id: 'codex:gpt-5.6-terra', provider: 'codex', label: 'GPT 5.6 Terra', color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-5.6-terra', sort_order: 4 },
+  { id: 'codex:gpt-5.6-luna',  provider: 'codex', label: 'GPT 5.6 Luna',  color: '#22C55E', bg: '#071710', cost_per_1k: 0,      cli_flag: 'gpt-5.6-luna',  sort_order: 5 },
+  { id: 'codex:gpt-5.5',       provider: 'codex', label: 'GPT 5.5',       color: '#22C55E', bg: '#071710', cost_per_1k: 0.030,  cli_flag: 'gpt-5.5',       sort_order: 6, legacy: 1 },
+  { id: 'codex:gpt-5.4',       provider: 'codex', label: 'GPT 5.4',       color: '#22C55E', bg: '#071710', cost_per_1k: 0.015,  cli_flag: 'gpt-5.4',       sort_order: 7, legacy: 1 },
+  { id: 'codex:gpt-5.4-mini',  provider: 'codex', label: 'GPT 5.4 Mini',  color: '#22C55E', bg: '#071710', cost_per_1k: 0.0045, cli_flag: 'gpt-5.4-mini',  sort_order: 8, legacy: 1 },
   // Antigravity (`agy`) model slugs include the reasoning effort. Keep one clear
   // UI entry per model family and use the highest-effort variant for execution.
-  // Newest-first ordering also makes Gemini 3.7 Flash the provider default.
-  { id: 'antigravity:gemini-3.7-flash', provider: 'antigravity', label: 'Gemini 3.7 Flash', color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.7-flash-high', sort_order: 0 },
-  { id: 'antigravity:gemini-3.6-flash', provider: 'antigravity', label: 'Gemini 3.6 Flash', color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.6-flash-high', sort_order: 1 },
-  { id: 'antigravity:gemini-3.5-flash', provider: 'antigravity', label: 'Gemini 3.5 Flash', color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.5-flash-high', sort_order: 2 },
-  { id: 'antigravity:gemini-3.1-pro',   provider: 'antigravity', label: 'Gemini 3.1 Pro',   color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.1-pro-high',   sort_order: 3 },
+  // Newest-first ordering also makes Gemini 3.8 Flash the provider default.
+  { id: 'antigravity:gemini-3.8-flash', provider: 'antigravity', label: 'Gemini 3.8 Flash', color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.8-flash-high', sort_order: 0 },
+  { id: 'antigravity:gemini-3.7-flash', provider: 'antigravity', label: 'Gemini 3.7 Flash', color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.7-flash-high', sort_order: 1 },
+  { id: 'antigravity:gemini-3.1-pro',   provider: 'antigravity', label: 'Gemini 3.1 Pro',   color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.1-pro-high',   sort_order: 2 },
+  { id: 'antigravity:gemini-3.6-flash', provider: 'antigravity', label: 'Gemini 3.6 Flash', color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.6-flash-high', sort_order: 3, legacy: 1 },
+  { id: 'antigravity:gemini-3.5-flash', provider: 'antigravity', label: 'Gemini 3.5 Flash', color: '#8B5CF6', bg: '#120A20', cost_per_1k: 0, cli_flag: 'gemini-3.5-flash-high', sort_order: 4, legacy: 1 },
 ];
 
 const DEFAULT_SETTINGS = [
@@ -100,20 +110,20 @@ export function seedDatabase(db: Database.Database): void {
   }
 
   const insertModel = db.prepare(
-    'INSERT OR IGNORE INTO models (id, provider, label, color, bg, cost_per_1k, cli_flag, sort_order, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO models (id, provider, label, color, bg, cost_per_1k, cli_flag, sort_order, enabled, legacy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
   for (const m of MODEL_DEFS) {
-    insertModel.run(m.id, m.provider, m.label, m.color, m.bg, m.cost_per_1k, m.cli_flag, m.sort_order, m.enabled ?? 1);
+    insertModel.run(m.id, m.provider, m.label, m.color, m.bg, m.cost_per_1k, m.cli_flag, m.sort_order, m.enabled ?? 1, m.legacy ?? 0);
   }
 
   const syncBuiltInModel = db.prepare(`
     UPDATE models
-      SET label = ?, color = ?, bg = ?, cost_per_1k = ?, cli_flag = ?, sort_order = ?
+      SET label = ?, color = ?, bg = ?, cost_per_1k = ?, cli_flag = ?, sort_order = ?, legacy = ?
       WHERE id = ? AND provider = ?
   `);
   for (const m of MODEL_DEFS) {
     if (m.provider === 'codex' || m.provider === 'antigravity') {
-      syncBuiltInModel.run(m.label, m.color, m.bg, m.cost_per_1k, m.cli_flag, m.sort_order, m.id, m.provider);
+      syncBuiltInModel.run(m.label, m.color, m.bg, m.cost_per_1k, m.cli_flag, m.sort_order, m.legacy ?? 0, m.id, m.provider);
     }
   }
 

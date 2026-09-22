@@ -36,6 +36,7 @@ interface ModelRow {
   cli_flag: string | null;
   sort_order: number;
   enabled: number;
+  legacy: number;
 }
 
 function formatProvider(row: ProviderRow) {
@@ -63,6 +64,7 @@ function formatModel(row: ModelRow) {
     cliFlag: row.cli_flag,
     sortOrder: row.sort_order,
     enabled: row.enabled === 1,
+    legacy: row.legacy === 1,
   };
 }
 
@@ -172,11 +174,11 @@ router.post('/', validate(CreateModelSchema), (req, res) => {
   if (!provider) throw new AppError(400, `Provider '${req.body.provider}' not found`);
 
   db.prepare(
-    'INSERT INTO models (id, provider, label, color, bg, cost_per_1k, cli_flag, sort_order, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO models (id, provider, label, color, bg, cost_per_1k, cli_flag, sort_order, enabled, legacy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   ).run(
     req.body.id, req.body.provider, req.body.label, req.body.color, req.body.bg,
     req.body.costPer1k ?? 0, req.body.cliFlag ?? null, req.body.sortOrder ?? 0,
-    req.body.enabled !== false ? 1 : 0,
+    req.body.enabled !== false ? 1 : 0, req.body.legacy === true ? 1 : 0,
   );
   const row = db.prepare('SELECT * FROM models WHERE id = ?').get(req.body.id) as ModelRow;
   res.status(201).json(formatModel(row));
@@ -198,6 +200,7 @@ router.put('/:id', validate(UpdateModelSchema), (req, res) => {
   if (req.body.cliFlag !== undefined) { fields.push('cli_flag = ?'); values.push(req.body.cliFlag); }
   if (req.body.sortOrder !== undefined) { fields.push('sort_order = ?'); values.push(req.body.sortOrder); }
   if (req.body.enabled !== undefined) { fields.push('enabled = ?'); values.push(req.body.enabled ? 1 : 0); }
+  if (req.body.legacy !== undefined) { fields.push('legacy = ?'); values.push(req.body.legacy ? 1 : 0); }
 
   if (fields.length > 0) {
     values.push(req.params.id!);

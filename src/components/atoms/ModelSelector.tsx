@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useModels } from '@/context/ModelContext';
+import type { ModelDef, ProviderDef } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 interface ModelSelectorProps {
@@ -8,6 +9,99 @@ interface ModelSelectorProps {
   onChange: (model: string) => void;
   size?: 'sm' | 'md';
   value: string;
+}
+
+const RECENTS_KEY = 'agentflow:recent-models';
+const RECENTS_LIMIT = 4;
+
+function readRecents(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENTS_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRecents(ids: string[]): void {
+  try {
+    localStorage.setItem(RECENTS_KEY, JSON.stringify(ids.slice(0, RECENTS_LIMIT)));
+  } catch {
+    /* storage unavailable (private mode, blocked cookies) — recents are a convenience */
+  }
+}
+
+/** A flat, keyboard-navigable row. Headings are rendered separately and never focusable. */
+export interface ModelRow {
+  model: ModelDef;
+  /** Set on the first row of a section so the heading renders above it. */
+  heading?: string;
+}
+
+interface BuildRowsInput {
+  models: ModelDef[];
+  providers: ProviderDef[];
+  query: string;
+  recents: string[];
+  showLegacy: boolean;
+}
+
+/**
+ * Flatten the model list into the order the popover renders: recents first (idle
+ * only), then one section per provider.
+ *
+ * A search covers every model, including superseded ones — hiding a tier whose name
+ * the user just typed would only look broken. `showLegacy` governs the idle list.
+ */
+export function buildModelRows({
+  models,
+  providers,
+  query,
+  recents,
+  showLegacy,
+}: BuildRowsInput): ModelRow[] {
+  const q = query.trim().toLowerCase();
+  const providerLabel = (id: string) => providers.find((p) => p.id === id)?.label ?? id;
+
+  const matches = (m: ModelDef) =>
+    !q ||
+    m.label.toLowerCase().includes(q) ||
+    m.id.toLowerCase().includes(q) ||
+    providerLabel(m.provider).toLowerCase().includes(q);
+
+  const visible = (m: ModelDef) => matches(m) && (q !== '' || showLegacy || !m.legacy);
+
+  const out: ModelRow[] = [];
+
+  if (!q) {
+    const recentModels = recents
+      .map((id) => models.find((m) => m.id === id))
+      .filter((m): m is ModelDef => !!m)
+      .slice(0, RECENTS_LIMIT);
+    recentModels.forEach((model, i) => {
+      out.push(i === 0 ? { model, heading: 'Recent' } : { model });
+    });
+  }
+
+  for (const provider of providers) {
+    // sort_order is not unique — a provider re-scanned by model discovery can end up
+    // with ties. Fall back to legacy-last and then the label so the list never
+    // reshuffles between renders.
+    const inProvider = models
+      .filter((m) => m.provider === provider.id && visible(m))
+      .sort(
+        (a, b) =>
+          Number(a.legacy) - Number(b.legacy) ||
+          a.sortOrder - b.sortOrder ||
+          a.label.localeCompare(b.label),
+      );
+    inProvider.forEach((model, i) => {
+      out.push(i === 0 ? { model, heading: provider.label } : { model });
+    });
+  }
+
+  return out;
 }
 
 export function ModelSelector({
@@ -19,7 +113,18 @@ export function ModelSelector({
 }: ModelSelectorProps) {
   const { providers, models, getProviderModels, getProviderKey, getModel } = useModels();
 
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [showLegacy, setShowLegacy] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [recents, setRecents] = useState<string[]>(readRecents);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
   const activeProviderId = getProviderKey(value);
+  const selected = getModel(value);
 
   // Stable ref for onChange to avoid infinite effect loops from inline callbacks
   const onChangeRef = useRef(onChange);
@@ -36,91 +141,261 @@ export function ModelSelector({
     }
   }, [value, models, activeProviderId, getModel, getProviderModels]);
 
-  const handleProviderChange = (providerId: string) => {
-    if (disabled) return;
-    // When switching provider, pick its first selectable sub-model
-    const firstSelectable = getProviderModels(providerId).find((m) => m.enabled !== false);
-    if (firstSelectable) {
-      onChange(firstSelectable.id);
+  const hasLegacy = useMemo(() => models.some((m) => m.legacy), [models]);
+
+  const rows = useMemo(
+    () => buildModelRows({ models, providers, query, recents, showLegacy }),
+    [models, providers, query, recents, showLegacy],
+  );
+
+  const selectableIndexes = useMemo(
+    () => rows.map((r, i) => (r.model.enabled === false ? -1 : i)).filter((i) => i >= 0),
+    [rows],
+  );
+
+  // Opening the list starts on the current model so Enter is a no-op, not a surprise.
+  useEffect(() => {
+    if (!open) return;
+    const current = rows.findIndex((r) => r.model.id === value);
+    setActiveIndex(current >= 0 ? current : (selectableIndexes[0] ?? 0));
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Typing re-filters the list, so the old highlight no longer points at the same row.
+  useEffect(() => {
+    if (!open) return;
+    setActiveIndex(selectableIndexes[0] ?? 0);
+  }, [query, showLegacy]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [open]);
+
+  useEffect(() => {
+    if (open) inputRef.current?.focus();
+    else setQuery('');
+  }, [open]);
+
+  useEffect(() => {
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-row-index="${activeIndex}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex]);
+
+  const select = useCallback(
+    (model: ModelDef) => {
+      if (model.enabled === false) return;
+      const next = [model.id, ...recents.filter((id) => id !== model.id)].slice(0, RECENTS_LIMIT);
+      setRecents(next);
+      writeRecents(next);
+      onChange(model.id);
+      setOpen(false);
+    },
+    [onChange, recents],
+  );
+
+  const move = (delta: number) => {
+    if (selectableIndexes.length === 0) return;
+    const pos = selectableIndexes.indexOf(activeIndex);
+    const nextPos =
+      pos === -1
+        ? 0
+        : (pos + delta + selectableIndexes.length) % selectableIndexes.length;
+    setActiveIndex(selectableIndexes[nextPos]!);
+  };
+
+  // Every key this list handles is also stopped here: the drawers and modals that
+  // host the selector close themselves on a window-level Escape, so a key that
+  // reached them would tear down the whole form instead of just this popover.
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault();
+        e.stopPropagation();
+        move(1);
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        e.stopPropagation();
+        move(-1);
+        break;
+      case 'Enter': {
+        e.preventDefault();
+        e.stopPropagation();
+        const row = rows[activeIndex];
+        if (row) select(row.model);
+        break;
+      }
+      case 'Escape':
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        break;
     }
   };
 
-  const handleSubModelChange = (modelId: string) => {
-    if (disabled) return;
-    onChange(modelId);
-  };
-
   const isSmall = size === 'sm';
-  const subModels = getProviderModels(activeProviderId);
+  const selectedProvider = providers.find((p) => p.id === activeProviderId);
 
   return (
-    <div className={cn('space-y-1.5', className)}>
-      {/* Provider tabs */}
-      <div className="flex gap-1">
-        {providers.map((provider) => {
-          const isActive = activeProviderId === provider.id;
+    <div ref={rootRef} className={cn('relative', className)}>
+      <button
+        type="button"
+        role="combobox"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        aria-label="Model"
+        disabled={disabled}
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (!open && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+            e.preventDefault();
+            setOpen(true);
+          } else if (open && e.key === 'Escape') {
+            // Same reason as handleKeyDown: don't let the host drawer see it.
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+          }
+        }}
+        className={cn(
+          'flex w-full items-center gap-2 rounded-md border border-border-secondary bg-surface-1',
+          'font-mono transition-colors hover:border-border-hover',
+          isSmall ? 'px-2 py-1 text-[9px]' : 'px-2.5 py-1.5 text-[10px]',
+          open && 'border-border-hover',
+          disabled && 'pointer-events-none opacity-50',
+        )}
+      >
+        <span
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: selected?.color ?? selectedProvider?.color ?? '#71717a' }}
+        />
+        <span className="truncate font-semibold" style={{ color: selected?.color }}>
+          {selected?.label ?? value ?? 'Select model'}
+        </span>
+        {!isSmall && selected && selected.costPer1k > 0 && (
+          <span className="ml-auto shrink-0 text-text-dim">${selected.costPer1k}/1k</span>
+        )}
+        <Chevron className={cn('shrink-0 text-text-dim', !isSmall && !(selected && selected.costPer1k > 0) && 'ml-auto', isSmall && 'ml-auto')} />
+      </button>
 
-          return (
-            <button
-              key={provider.id}
-              type="button"
-              disabled={disabled}
-              onClick={() => handleProviderChange(provider.id)}
+      {open && (
+        <div
+          className={cn(
+            'absolute z-50 mt-1 w-full min-w-[240px] overflow-hidden rounded-md',
+            'border border-border-secondary bg-surface-2 shadow-lg shadow-black/40',
+          )}
+        >
+          <div className="border-b border-border-subtle p-1.5">
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              placeholder="Search models..."
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleKeyDown}
               className={cn(
-                'rounded-md border font-mono font-semibold transition-all',
-                isSmall ? 'px-2 py-0.5 text-[9px]' : 'px-3 py-1 text-[10px]',
-                isActive
-                  ? 'border-current'
-                  : 'border-border-secondary text-text-dim hover:border-border-hover',
-                disabled && 'pointer-events-none opacity-50',
+                'w-full rounded border border-border-subtle bg-surface-1 px-2 py-1',
+                'font-mono text-[10px] text-text-primary outline-none',
+                'placeholder:text-text-dim focus:border-border-hover',
               )}
-              style={isActive ? { color: provider.color, backgroundColor: provider.bg } : undefined}
-            >
-              {provider.label}
-            </button>
-          );
-        })}
-      </div>
+            />
+          </div>
 
-      {/* Sub-model chips */}
-      <div className="flex flex-wrap gap-1">
-        {subModels.map((model) => {
-          const isActive = value === model.id;
-          // Disabled models stay in the list but can't be picked.
-          const isModelDisabled = model.enabled === false;
-          const provider = providers.find((p) => p.id === activeProviderId);
-          // Strip provider prefix for chip display (e.g. "Claude Sonnet" -> "Sonnet")
-          const providerLabel = provider?.label ?? '';
-          const shortLabel = model.label.replace(providerLabel + ' ', '');
+          <div ref={listRef} role="listbox" className="max-h-64 overflow-y-auto py-1">
+            {rows.length === 0 && (
+              <p className="px-2.5 py-3 font-mono text-[10px] text-text-dim">
+                No model matches "{query}"
+              </p>
+            )}
 
-          return (
+            {rows.map((row, index) => {
+              const { model } = row;
+              const isSelected = model.id === value;
+              const isActive = index === activeIndex;
+              const isModelDisabled = model.enabled === false;
+
+              return (
+                <div key={`${row.heading ?? ''}:${model.id}`}>
+                  {row.heading && (
+                    <p className="px-2.5 pt-2 pb-1 font-mono text-[9px] font-semibold tracking-wider text-text-dim uppercase">
+                      {row.heading}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    data-row-index={index}
+                    disabled={isModelDisabled}
+                    title={isModelDisabled ? `${model.label} is currently unavailable` : undefined}
+                    onMouseEnter={() => !isModelDisabled && setActiveIndex(index)}
+                    onClick={() => select(model)}
+                    className={cn(
+                      'flex w-full items-center gap-2 px-2.5 py-1 text-left font-mono text-[10px]',
+                      isActive && !isModelDisabled && 'bg-surface-3',
+                      isModelDisabled && 'cursor-not-allowed opacity-40',
+                    )}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: model.color }}
+                    />
+                    <span
+                      className={cn('truncate', isSelected && 'font-semibold')}
+                      style={{ color: isSelected ? model.color : undefined }}
+                    >
+                      {model.label}
+                    </span>
+                    {model.legacy && (
+                      <span className="shrink-0 rounded border border-border-subtle px-1 text-[8px] text-text-dim">
+                        old
+                      </span>
+                    )}
+                    <span className="ml-auto flex shrink-0 items-center gap-1.5 text-text-dim">
+                      {model.costPer1k > 0 && <span>${model.costPer1k}/1k</span>}
+                      {isSelected && <Check style={{ color: model.color }} />}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {hasLegacy && !query.trim() && (
             <button
-              key={model.id}
               type="button"
-              disabled={disabled || isModelDisabled}
-              title={isModelDisabled ? `${model.label} is currently unavailable` : undefined}
-              onClick={() => handleSubModelChange(model.id)}
+              onClick={() => setShowLegacy((v) => !v)}
               className={cn(
-                'rounded border font-mono transition-all',
-                isSmall ? 'px-1.5 py-0.5 text-[8px]' : 'px-2 py-0.5 text-[9px]',
-                isActive
-                  ? 'border-current font-semibold'
-                  : 'border-border-secondary text-text-dim hover:border-border-hover',
-                disabled && 'pointer-events-none opacity-50',
-                isModelDisabled && 'cursor-not-allowed opacity-40 line-through hover:border-border-secondary',
+                'w-full border-t border-border-subtle px-2.5 py-1.5 text-left',
+                'font-mono text-[9px] text-text-dim hover:text-text-secondary',
               )}
-              style={isActive ? { color: model.color, backgroundColor: model.bg } : undefined}
             >
-              {shortLabel}
-              {!isSmall && (
-                <span className="ml-1 opacity-50">
-                  ${model.costPer1k}/1k
-                </span>
-              )}
+              {showLegacy ? 'Hide older versions' : 'Show older versions'}
             </button>
-          );
-        })}
-      </div>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function Chevron({ className }: { className?: string }) {
+  return (
+    <svg className={className} width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+      <path d="M1 2.5 L4 5.5 L7 2.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
+    </svg>
+  );
+}
+
+function Check({ style }: { style?: React.CSSProperties }) {
+  return (
+    <svg width="8" height="8" viewBox="0 0 8 8" style={style} aria-hidden="true">
+      <path d="M1 4 L3 6 L7 1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+    </svg>
   );
 }

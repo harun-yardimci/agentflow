@@ -23,6 +23,8 @@ interface DiscoveredModel {
   label: string;
   cliFlag: string;
   sortOrder: number;
+  /** Superseded version of a tier — the picker folds these away by default. */
+  legacy?: boolean;
 }
 
 export interface DiscoveryResult {
@@ -68,7 +70,7 @@ function resolvePackageDir(binPath: string): string | null {
 // ─── Claude Discovery ───
 
 // Tiers that also expose their previous version as a `<tier>-legacy` model.
-const LEGACY_TIERS = new Set(['fable', 'opus']);
+const LEGACY_TIERS = new Set(['fable', 'opus', 'sonnet']);
 
 function discoverClaudeModels(): DiscoveredModel[] {
   const binPath = which('claude');
@@ -108,7 +110,11 @@ function discoverClaudeModels(): DiscoveredModel[] {
     tiers.set(tier, existing);
   }
 
+  // Current tiers take slots 0-3; their legacy counterparts sit below at +LEGACY_OFFSET.
+  // These land in an INTEGER column, so the offsets must stay whole numbers — a
+  // fractional slot is silently coerced and collides with a neighbouring tier.
   const sortMap: Record<string, number> = { fable: 0, opus: 1, sonnet: 2, haiku: 3 };
+  const LEGACY_OFFSET = 4;
   const results: DiscoveredModel[] = [];
 
   for (const [tier, versions] of tiers) {
@@ -147,7 +153,8 @@ function discoverClaudeModels(): DiscoveredModel[] {
         provider: 'claude',
         label: `Claude ${tierLabel} ${toVersion(versions[1]!)} (Legacy)`,
         cliFlag: versions[1]!,
-        sortOrder: baseOrder + 0.1,
+        sortOrder: baseOrder + LEGACY_OFFSET,
+        legacy: true,
       });
     }
   }
@@ -231,8 +238,10 @@ function discoverCodexModelsFromBinary(): DiscoveredModel[] {
 
   const allIds = raw.split('\n').map((s) => s.trim()).filter(Boolean);
 
-  // Filter to clean model names (remove noise like concatenated strings)
-  const cleanPattern = /^gpt-\d+(\.\d+)?(-codex(-mini|-max)?)?$/;
+  // Filter to clean model names (remove noise like concatenated strings). Codex
+  // ships named product tiers (gpt-6-astra, gpt-5.6-sol) alongside the plain
+  // API SKUs, so a single trailing name segment is allowed.
+  const cleanPattern = /^gpt-\d+(\.\d+)?(-codex(-mini|-max)?|-[a-z]+)?$/;
   const modelIds = allIds.filter((id) => cleanPattern.test(id));
 
   // Also check user's config for their configured model
@@ -335,14 +344,16 @@ function discoverGeminiModels(): DiscoveredModel[] {
 
 // Keep discovery presence-based and mirror the supported Gemini families. agy's
 // model slugs include reasoning effort, while AgentFlow exposes one entry per family.
-// Use the highest-effort variant and newest-first order so 3.7 is the default.
+// Use the highest-effort variant and newest-first order so 3.8 is the default; the
+// superseded Flash families stay selectable but are flagged `legacy`.
 function discoverAntigravityModels(): DiscoveredModel[] {
   if (!which('agy')) return [];
   return [
-    { id: 'antigravity:gemini-3.7-flash', provider: 'antigravity', label: 'Gemini 3.7 Flash', cliFlag: 'gemini-3.7-flash-high', sortOrder: 0 },
-    { id: 'antigravity:gemini-3.6-flash', provider: 'antigravity', label: 'Gemini 3.6 Flash', cliFlag: 'gemini-3.6-flash-high', sortOrder: 1 },
-    { id: 'antigravity:gemini-3.5-flash', provider: 'antigravity', label: 'Gemini 3.5 Flash', cliFlag: 'gemini-3.5-flash-high', sortOrder: 2 },
-    { id: 'antigravity:gemini-3.1-pro',   provider: 'antigravity', label: 'Gemini 3.1 Pro',   cliFlag: 'gemini-3.1-pro-high', sortOrder: 3 },
+    { id: 'antigravity:gemini-3.8-flash', provider: 'antigravity', label: 'Gemini 3.8 Flash', cliFlag: 'gemini-3.8-flash-high', sortOrder: 0 },
+    { id: 'antigravity:gemini-3.7-flash', provider: 'antigravity', label: 'Gemini 3.7 Flash', cliFlag: 'gemini-3.7-flash-high', sortOrder: 1 },
+    { id: 'antigravity:gemini-3.1-pro',   provider: 'antigravity', label: 'Gemini 3.1 Pro',   cliFlag: 'gemini-3.1-pro-high',   sortOrder: 2 },
+    { id: 'antigravity:gemini-3.6-flash', provider: 'antigravity', label: 'Gemini 3.6 Flash', cliFlag: 'gemini-3.6-flash-high', sortOrder: 3, legacy: true },
+    { id: 'antigravity:gemini-3.5-flash', provider: 'antigravity', label: 'Gemini 3.5 Flash', cliFlag: 'gemini-3.5-flash-high', sortOrder: 4, legacy: true },
   ];
 }
 
@@ -385,6 +396,7 @@ async function discoverClaudeModelsViaApi(apiKey: string): Promise<DiscoveredMod
   }
 
   const sortMap: Record<string, number> = { fable: 0, opus: 1, sonnet: 2, haiku: 3 };
+  const LEGACY_OFFSET = 4;
   const results: DiscoveredModel[] = [];
 
   for (const [tier, models] of tiers) {
@@ -407,7 +419,8 @@ async function discoverClaudeModelsViaApi(apiKey: string): Promise<DiscoveredMod
         provider: 'claude',
         label: `${prev.displayName || `Claude ${tier}`} (Legacy)`,
         cliFlag: prev.id,
-        sortOrder: baseOrder + 0.1,
+        sortOrder: baseOrder + LEGACY_OFFSET,
+        legacy: true,
       });
     }
   }
@@ -420,7 +433,7 @@ async function discoverCodexModelsViaApi(apiKey: string): Promise<DiscoveredMode
   const res = await client.models.list();
   const allIds = res.data.map((m) => m.id);
 
-  const cleanPattern = /^gpt-\d+(\.\d+)?(-codex(-mini|-max)?)?$/;
+  const cleanPattern = /^gpt-\d+(\.\d+)?(-codex(-mini|-max)?|-[a-z]+)?$/;
   const filtered = allIds.filter((id) => cleanPattern.test(id));
   const unique = [...new Set(filtered)].sort((a, b) => {
     const va = a.match(/gpt-(\d+(?:\.\d+)?)/)?.[1] ?? '0';
@@ -514,27 +527,33 @@ function syncModelsToDb(
   const bg = providerRow?.bg ?? '#111111';
 
   // Get existing models for this provider
-  const existing = db.prepare('SELECT id, cli_flag, label, sort_order FROM models WHERE provider = ?')
-    .all(provider) as { id: string; cli_flag: string | null; label: string; sort_order: number }[];
+  const existing = db.prepare('SELECT id, cli_flag, label, sort_order, legacy FROM models WHERE provider = ?')
+    .all(provider) as { id: string; cli_flag: string | null; label: string; sort_order: number; legacy: number }[];
   const existingMap = new Map(existing.map((m) => [m.id, m]));
   const discoveredIds = new Set(discovered.map((m) => m.id));
 
   const insertStmt = db.prepare(
-    'INSERT INTO models (id, provider, label, color, bg, cost_per_1k, cli_flag, sort_order, enabled) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 1)'
+    'INSERT INTO models (id, provider, label, color, bg, cost_per_1k, cli_flag, sort_order, enabled, legacy) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 1, ?)'
   );
   const updateStmt = db.prepare(
-    'UPDATE models SET label = ?, cli_flag = ?, sort_order = ? WHERE id = ?'
+    'UPDATE models SET label = ?, cli_flag = ?, sort_order = ?, legacy = ? WHERE id = ?'
   );
   const deleteStmt = db.prepare('DELETE FROM models WHERE id = ?');
 
   const syncTx = db.transaction(() => {
     for (const model of discovered) {
       const ex = existingMap.get(model.id);
+      const legacy = model.legacy ? 1 : 0;
       if (!ex) {
-        insertStmt.run(model.id, provider, model.label, color, bg, model.cliFlag, model.sortOrder);
+        insertStmt.run(model.id, provider, model.label, color, bg, model.cliFlag, model.sortOrder, legacy);
         added.push(model.id);
-      } else if (ex.cli_flag !== model.cliFlag || ex.label !== model.label || ex.sort_order !== model.sortOrder) {
-        updateStmt.run(model.label, model.cliFlag, model.sortOrder, model.id);
+      } else if (
+        ex.cli_flag !== model.cliFlag ||
+        ex.label !== model.label ||
+        ex.sort_order !== model.sortOrder ||
+        ex.legacy !== legacy
+      ) {
+        updateStmt.run(model.label, model.cliFlag, model.sortOrder, legacy, model.id);
         updated.push(model.id);
       }
     }

@@ -106,32 +106,58 @@ describe('Model Discovery', () => {
     ]);
   });
 
-  it('discovers Gemini 3.7 as the default Antigravity model without removing older families', async () => {
+  it('discovers Gemini 3.8 as the default Antigravity model and flags the superseded Flash families', async () => {
     execSyncMock.mockImplementation((cmd) => cmd === 'which agy' ? '/usr/local/bin/agy' : '');
 
     const results = await discoverModels('antigravity');
     const models = db.prepare(
-      'SELECT id, cli_flag, sort_order FROM models WHERE provider = ? ORDER BY sort_order ASC'
+      'SELECT id, cli_flag, sort_order, legacy FROM models WHERE provider = ? ORDER BY sort_order ASC'
     ).all('antigravity');
 
     expect(results).toEqual([
       {
         provider: 'antigravity',
         added: [
+          'antigravity:gemini-3.8-flash',
           'antigravity:gemini-3.7-flash',
+          'antigravity:gemini-3.1-pro',
           'antigravity:gemini-3.6-flash',
           'antigravity:gemini-3.5-flash',
-          'antigravity:gemini-3.1-pro',
         ],
         updated: [],
         removed: [],
       },
     ]);
     expect(models).toEqual([
-      { id: 'antigravity:gemini-3.7-flash', cli_flag: 'gemini-3.7-flash-high', sort_order: 0 },
-      { id: 'antigravity:gemini-3.6-flash', cli_flag: 'gemini-3.6-flash-high', sort_order: 1 },
-      { id: 'antigravity:gemini-3.5-flash', cli_flag: 'gemini-3.5-flash-high', sort_order: 2 },
-      { id: 'antigravity:gemini-3.1-pro', cli_flag: 'gemini-3.1-pro-high', sort_order: 3 },
+      { id: 'antigravity:gemini-3.8-flash', cli_flag: 'gemini-3.8-flash-high', sort_order: 0, legacy: 0 },
+      { id: 'antigravity:gemini-3.7-flash', cli_flag: 'gemini-3.7-flash-high', sort_order: 1, legacy: 0 },
+      { id: 'antigravity:gemini-3.1-pro', cli_flag: 'gemini-3.1-pro-high', sort_order: 2, legacy: 0 },
+      { id: 'antigravity:gemini-3.6-flash', cli_flag: 'gemini-3.6-flash-high', sort_order: 3, legacy: 1 },
+      { id: 'antigravity:gemini-3.5-flash', cli_flag: 'gemini-3.5-flash-high', sort_order: 4, legacy: 1 },
+    ]);
+  });
+
+  it('keeps the named Codex product tiers when scanning the binary', async () => {
+    execSyncMock.mockImplementation((cmd) => {
+      if (cmd === 'which codex') return '/usr/local/bin/codex';
+      if (cmd.startsWith('strings ')) {
+        return ['gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-terra', 'gpt-5.5', 'gpt-5.6-solXconcat'].join('\n');
+      }
+      return '';
+    });
+    // No models cache on disk, so discovery falls back to the binary scan.
+    readFileSyncMock.mockImplementation(() => { throw new Error('ENOENT'); });
+
+    await discoverModels('codex');
+    const models = db.prepare(
+      'SELECT id FROM models WHERE provider = ? ORDER BY id ASC'
+    ).all('codex');
+
+    expect(models).toEqual([
+      { id: 'codex:gpt-5.5' },
+      { id: 'codex:gpt-5.6-terra' },
+      { id: 'codex:gpt-6-astra' },
+      { id: 'codex:gpt-6-sol' },
     ]);
   });
 });

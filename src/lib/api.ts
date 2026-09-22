@@ -584,6 +584,8 @@ export interface ModelDef {
   cliFlag: string | null;
   sortOrder: number;
   enabled: boolean;
+  /** A superseded version of a tier — hidden until "show older versions" is on. */
+  legacy: boolean;
 }
 
 export const fetchModelsAndProviders = () =>

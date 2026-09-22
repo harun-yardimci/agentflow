@@ -139,7 +139,8 @@ const SCHEMA = `
     cost_per_1k REAL NOT NULL DEFAULT 0,
     cli_flag TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
-    enabled INTEGER NOT NULL DEFAULT 1
+    enabled INTEGER NOT NULL DEFAULT 1,
+    legacy INTEGER NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS execution_runs (

@@ -226,6 +226,7 @@ export const CreateModelSchema = z.object({
   cliFlag: z.string().max(100).nullable().default(null),
   sortOrder: z.number().int().min(0).default(0),
   enabled: z.boolean().default(true),
+  legacy: z.boolean().default(false),
 });
 
 export const UpdateModelSchema = CreateModelSchema.partial().omit({ id: true });
