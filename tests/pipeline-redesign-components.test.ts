@@ -29,7 +29,7 @@ describe('pipeline redesign components', () => {
     expect(newPipelineModal).toContain('Modal');
 
     expect(addTaskDrawer).toContain("from '@/components/ui'");
-    expect(addTaskDrawer).toContain('Drawer');
+    expect(addTaskDrawer).toContain('Modal');
     expect(addTaskDrawer).toContain('Tabs');
   });
 

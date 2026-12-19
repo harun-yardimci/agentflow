@@ -20,7 +20,13 @@ const SCHEMA = `
     execution_mode TEXT DEFAULT 'cli',
     description TEXT DEFAULT '',
     rules TEXT DEFAULT '',
-    enabled_agents TEXT DEFAULT '[]'
+    enabled_agents TEXT DEFAULT '[]',
+    autonomy_mode TEXT NOT NULL DEFAULT 'supervised',
+    budget_cap_usd REAL,
+    blueprint_id TEXT,
+    integration_branch TEXT,
+    preview_url TEXT,
+    preview_port INTEGER
   );
 
   CREATE TABLE IF NOT EXISTS tasks (
@@ -62,7 +68,15 @@ const SCHEMA = `
     branch TEXT,
     archived_at TEXT,
     auto_retry INTEGER NOT NULL DEFAULT 0,
-    resume_at TEXT
+    resume_at TEXT,
+    routine_id TEXT,
+    conflict_base_sha TEXT,
+    conflict_branch_sha TEXT,
+    verification_status TEXT NOT NULL DEFAULT 'none',
+    heal_count INTEGER NOT NULL DEFAULT 0,
+    max_heal_loops INTEGER NOT NULL DEFAULT 3,
+    owned_paths_json TEXT NOT NULL DEFAULT '[]',
+    escalated_from_model TEXT
   );
 
   CREATE TABLE IF NOT EXISTS tags (
@@ -89,7 +103,11 @@ const SCHEMA = `
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     icon TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    avatar_seed TEXT NOT NULL DEFAULT '',
     default_model TEXT NOT NULL DEFAULT 'claude',
+    escalation_model TEXT,
+    capabilities_json TEXT NOT NULL DEFAULT '{}',
     prompt TEXT NOT NULL DEFAULT '',
     cli_command TEXT,
     cli_args TEXT,
@@ -294,6 +312,139 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_attachments_target ON attachments(target_type, target_id);
   CREATE INDEX IF NOT EXISTS idx_attachments_pipeline ON attachments(pipeline_id);
+
+  CREATE TABLE IF NOT EXISTS verification_gates (
+    id TEXT PRIMARY KEY,
+    pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    stage_index INTEGER,
+    name TEXT NOT NULL,
+    gate_type TEXT NOT NULL DEFAULT 'command',
+    command TEXT NOT NULL DEFAULT '',
+    required INTEGER NOT NULL DEFAULT 1,
+    timeout_ms INTEGER NOT NULL DEFAULT 120000,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS gate_runs (
+    id TEXT PRIMARY KEY,
+    gate_id TEXT NOT NULL REFERENCES verification_gates(id) ON DELETE CASCADE,
+    pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    run_id TEXT REFERENCES execution_runs(id) ON DELETE SET NULL,
+    attempt_number INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL,
+    exit_code INTEGER,
+    stdout TEXT NOT NULL DEFAULT '',
+    stderr TEXT NOT NULL DEFAULT '',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS blueprints (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'custom',
+    is_builtin INTEGER NOT NULL DEFAULT 0,
+    autonomy_mode TEXT NOT NULL DEFAULT 'autopilot',
+    default_budget_usd REAL,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS pipeline_contracts (
+    id TEXT PRIMARY KEY,
+    pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'draft',
+    spec_markdown TEXT NOT NULL DEFAULT '',
+    acceptance_json TEXT NOT NULL DEFAULT '[]',
+    clarifications_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    frozen_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS blackboard_entries (
+    id TEXT PRIMARY KEY,
+    pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    agent_id TEXT,
+    category TEXT NOT NULL DEFAULT 'note',
+    key TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(pipeline_id, category, key)
+  );
+
+  CREATE TABLE IF NOT EXISTS playbooks (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'lesson',
+    trigger_pattern TEXT NOT NULL DEFAULT '',
+    guidance TEXT NOT NULL,
+    source_pipeline_id TEXT,
+    source_task_id TEXT,
+    confidence REAL NOT NULL DEFAULT 0.8,
+    usage_count INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS guardrail_policies (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    pattern TEXT NOT NULL,
+    action TEXT NOT NULL DEFAULT 'require_approval',
+    description TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS task_checkpoints (
+    id TEXT PRIMARY KEY,
+    pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    run_id TEXT REFERENCES execution_runs(id) ON DELETE SET NULL,
+    label TEXT NOT NULL,
+    git_sha TEXT NOT NULL,
+    branch_name TEXT NOT NULL DEFAULT '',
+    worktree_path TEXT,
+    task_status TEXT NOT NULL DEFAULT 'running',
+    summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS gate_artifacts (
+    id TEXT PRIMARY KEY,
+    gate_run_id TEXT NOT NULL REFERENCES gate_runs(id) ON DELETE CASCADE,
+    pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'screenshot',
+    file_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT 'image/png',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    delivery_id TEXT,
+    external_ref TEXT NOT NULL DEFAULT '',
+    pipeline_id TEXT REFERENCES pipelines(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'processed',
+    summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_deliveries_dedup ON webhook_deliveries(source, delivery_id) WHERE delivery_id IS NOT NULL;
 
   CREATE INDEX IF NOT EXISTS idx_tags_pipeline ON tags(pipeline_id);
   CREATE INDEX IF NOT EXISTS idx_task_tags_task ON task_tags(task_id);

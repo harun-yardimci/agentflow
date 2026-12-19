@@ -106,35 +106,59 @@ describe('Model Discovery', () => {
     ]);
   });
 
-  it('discovers Gemini 3.8 as the default Antigravity model and flags the superseded Flash families', async () => {
-    execSyncMock.mockImplementation((cmd) => cmd === 'which agy' ? '/usr/local/bin/agy' : '');
+  it('discovers Gemini 4 and Claude 5.5 models from agy CLI output', async () => {
+    execSyncMock.mockImplementation((cmd) => {
+      if (cmd === 'which agy') return '/usr/local/bin/agy';
+      if (cmd.startsWith('agy models')) {
+        return [
+          'gemini-4-neon-high        Gemini 4 Neon (High)',
+          'gemini-4-neon-low         Gemini 4 Neon (Low)',
+          'gemini-4-carbon-high      Gemini 4 Carbon (High)',
+          'claude-opus-5-5-high      Claude Opus 5.5 (High)',
+        ].join('\n');
+      }
+      return '';
+    });
 
     const results = await discoverModels('antigravity');
     const models = db.prepare(
-      'SELECT id, cli_flag, sort_order, legacy FROM models WHERE provider = ? ORDER BY sort_order ASC'
+      'SELECT id, label, cli_flag, sort_order, legacy FROM models WHERE provider = ? ORDER BY sort_order ASC'
     ).all('antigravity');
 
     expect(results).toEqual([
       {
         provider: 'antigravity',
         added: [
-          'antigravity:gemini-3.8-flash',
-          'antigravity:gemini-3.7-flash',
-          'antigravity:gemini-3.1-pro',
-          'antigravity:gemini-3.6-flash',
-          'antigravity:gemini-3.5-flash',
+          'antigravity:gemini-4-neon',
+          'antigravity:gemini-4-carbon',
+          'antigravity:claude-opus-5-5',
         ],
         updated: [],
         removed: [],
       },
     ]);
     expect(models).toEqual([
-      { id: 'antigravity:gemini-3.8-flash', cli_flag: 'gemini-3.8-flash-high', sort_order: 0, legacy: 0 },
-      { id: 'antigravity:gemini-3.7-flash', cli_flag: 'gemini-3.7-flash-high', sort_order: 1, legacy: 0 },
-      { id: 'antigravity:gemini-3.1-pro', cli_flag: 'gemini-3.1-pro-high', sort_order: 2, legacy: 0 },
-      { id: 'antigravity:gemini-3.6-flash', cli_flag: 'gemini-3.6-flash-high', sort_order: 3, legacy: 1 },
-      { id: 'antigravity:gemini-3.5-flash', cli_flag: 'gemini-3.5-flash-high', sort_order: 4, legacy: 1 },
+      { id: 'antigravity:gemini-4-neon', label: 'Gemini 4 Neon', cli_flag: 'gemini-4-neon-high', sort_order: 0, legacy: 0 },
+      { id: 'antigravity:gemini-4-carbon', label: 'Gemini 4 Carbon', cli_flag: 'gemini-4-carbon-high', sort_order: 1, legacy: 0 },
+      { id: 'antigravity:claude-opus-5-5', label: 'Claude Opus 5.5 (agy)', cli_flag: 'claude-opus-5-5-high', sort_order: 2, legacy: 0 },
     ]);
+  });
+
+  it('falls back to curated Gemini 4 + legacy Antigravity catalog when agy models returns empty', async () => {
+    execSyncMock.mockImplementation((cmd) => cmd === 'which agy' ? '/usr/local/bin/agy' : '');
+
+    await discoverModels('antigravity');
+    const models = db.prepare(
+      'SELECT id, cli_flag, sort_order, legacy FROM models WHERE provider = ? ORDER BY sort_order ASC'
+    ).all('antigravity') as Array<{ id: string; cli_flag: string; sort_order: number; legacy: number }>;
+
+    expect(models[0]).toEqual({
+      id: 'antigravity:gemini-4-neon',
+      cli_flag: 'gemini-4-neon-high',
+      sort_order: 0,
+      legacy: 0,
+    });
+    expect(models.some((m) => m.id === 'antigravity:gemini-3.8-flash' && m.legacy === 1)).toBe(true);
   });
 
   it('keeps the named Codex product tiers when scanning the binary', async () => {

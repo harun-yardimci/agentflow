@@ -318,3 +318,47 @@ describe('WorkerPool', () => {
     });
   });
 });
+
+describe('real workerPool singleton requeue', () => {
+  beforeEach(() => {
+    db = createTestDb();
+  });
+
+  afterEach(async () => {
+    const { workerPool } = await import('../server/engine/worker-pool.js');
+    workerPool.abortAll();
+    db.close();
+  });
+
+  it('requeues a task from inside its own active execute() callback (self-heal / auto-retry)', async () => {
+    db.prepare("INSERT INTO pipelines (id, name, status, created, working_dir) VALUES ('p-requeue', 'Requeue Pipe', 'running', '2026-12-18 10:00', '/tmp')").run();
+    db.prepare("INSERT INTO agents (id, name, default_model) VALUES ('dev', 'Dev', 'claude:sonnet')").run();
+    db.prepare("INSERT INTO tasks (id, pipeline_id, name, agent_id, model, approval, status, stage, input) VALUES ('requeue-task-1', 'p-requeue', 'Self-Heal Task', 'dev', 'claude:sonnet', 'auto', 'queued', 0, 'test')").run();
+
+    const { workerPool } = await import('../server/engine/worker-pool.js');
+    const calls: number[] = [];
+
+    await new Promise<void>((resolve) => {
+      workerPool.enqueue({
+        taskId: 'requeue-task-1',
+        pipelineId: 'p-requeue',
+        taskName: 'Self-Heal Task',
+        execute: async () => {
+          calls.push(1);
+          // Requeue while still inside active execute() — enqueue() would have dropped this!
+          workerPool.requeue({
+            taskId: 'requeue-task-1',
+            pipelineId: 'p-requeue',
+            taskName: 'Self-Heal Task (Attempt 2)',
+            execute: async () => {
+              calls.push(2);
+              resolve();
+            },
+          });
+        },
+      });
+    });
+
+    expect(calls).toEqual([1, 2]);
+  });
+});
