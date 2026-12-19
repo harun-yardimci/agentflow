@@ -809,7 +809,33 @@ export function createTables(db: Database.Database): void {
     UPDATE models SET sort_order = 3 WHERE id = 'claude:haiku'        AND sort_order = 5;
     UPDATE models SET sort_order = 1 WHERE id = 'claude:opus'         AND sort_order = 3;
     UPDATE models SET legacy = 1
-      WHERE id IN ('claude:fable-legacy', 'claude:opus-legacy', 'claude:sonnet-legacy');
+      WHERE id IN ('claude:fable-legacy', 'claude:opus-legacy', 'claude:sonnet-legacy', 'claude:haiku-legacy');
+  `);
+
+  // Migration: promote Claude 5.2/5.5 lineup (Fable 5.2, Sonnet 5.5, Haiku 5.5) for existing DBs.
+  db.exec(`
+    UPDATE models
+      SET cli_flag = 'claude-fable-5-1', label = 'Claude Fable 5.1 (Legacy)'
+      WHERE id = 'claude:fable-legacy' AND cli_flag = 'claude-fable-5';
+    UPDATE models
+      SET cli_flag = 'claude-fable-5-2', label = 'Claude Fable 5.2'
+      WHERE id = 'claude:fable' AND cli_flag = 'claude-fable-5-1';
+    UPDATE models
+      SET cli_flag = 'claude-sonnet-5', label = 'Claude Sonnet 5 (Legacy)'
+      WHERE id = 'claude:sonnet-legacy' AND cli_flag = 'claude-sonnet-4-6';
+    UPDATE models
+      SET cli_flag = 'claude-sonnet-5-5', label = 'Claude Sonnet 5.5'
+      WHERE id = 'claude:sonnet' AND cli_flag = 'claude-sonnet-5';
+    UPDATE models
+      SET cli_flag = 'claude-haiku-5-5', label = 'Claude Haiku 5.5'
+      WHERE id = 'claude:haiku' AND cli_flag = 'claude-haiku-4-5-20251001';
+    UPDATE models SET legacy = 1, sort_order = 5 WHERE id = 'gemini:2.5-pro' AND legacy = 0;
+    UPDATE models SET legacy = 1, sort_order = 6 WHERE id = 'gemini:2.5-flash' AND legacy = 0;
+    UPDATE models SET legacy = 1 WHERE id IN (
+      'codex:gpt-6-astra', 'codex:gpt-6-sol', 'codex:gpt-6-luna',
+      'codex:gpt-5.6-sol', 'codex:gpt-5.6-terra', 'codex:gpt-5.6-luna',
+      'antigravity:gemini-3.8-flash', 'antigravity:gemini-3.7-flash', 'antigravity:gemini-3.1-pro'
+    ) AND legacy = 0;
   `);
 
   // ─── Attachments table ───
@@ -966,6 +992,183 @@ export function createTables(db: Database.Database): void {
   } catch (err) {
     if (!(err instanceof Error) || !err.message.includes('duplicate column')) throw err;
   }
+
+  // ─── AgentFlow 2.0 Autonomous Factory Schema Extensions ───
+  const addColumnSafe = (sql: string) => {
+    try {
+      db.exec(sql);
+    } catch (err) {
+      if (!(err instanceof Error) || !err.message.includes('duplicate column')) throw err;
+    }
+  };
+
+  // Pipelines: autonomy policy, budget envelope, blueprint & integration metadata
+  addColumnSafe("ALTER TABLE pipelines ADD COLUMN autonomy_mode TEXT NOT NULL DEFAULT 'supervised'");
+  addColumnSafe('ALTER TABLE pipelines ADD COLUMN budget_cap_usd REAL');
+  addColumnSafe('ALTER TABLE pipelines ADD COLUMN blueprint_id TEXT');
+  addColumnSafe('ALTER TABLE pipelines ADD COLUMN integration_branch TEXT');
+  addColumnSafe('ALTER TABLE pipelines ADD COLUMN preview_url TEXT');
+  addColumnSafe('ALTER TABLE pipelines ADD COLUMN preview_port INTEGER');
+
+  // Tasks: verification gates, self-healing loops, ownership scope & model escalation
+  addColumnSafe("ALTER TABLE tasks ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'none'");
+  addColumnSafe('ALTER TABLE tasks ADD COLUMN heal_count INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe('ALTER TABLE tasks ADD COLUMN max_heal_loops INTEGER NOT NULL DEFAULT 3');
+  addColumnSafe("ALTER TABLE tasks ADD COLUMN owned_paths_json TEXT NOT NULL DEFAULT '[]'");
+  addColumnSafe('ALTER TABLE tasks ADD COLUMN escalated_from_model TEXT');
+
+  // Agents: model escalation & capability profile
+  addColumnSafe('ALTER TABLE agents ADD COLUMN escalation_model TEXT');
+  addColumnSafe("ALTER TABLE agents ADD COLUMN capabilities_json TEXT NOT NULL DEFAULT '{}'");
+
+  // Verification gates & gate run history
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS verification_gates (
+      id TEXT PRIMARY KEY,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+      stage_index INTEGER,
+      name TEXT NOT NULL,
+      gate_type TEXT NOT NULL DEFAULT 'command',
+      command TEXT NOT NULL DEFAULT '',
+      required INTEGER NOT NULL DEFAULT 1,
+      timeout_ms INTEGER NOT NULL DEFAULT 120000,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_verification_gates_pipeline ON verification_gates(pipeline_id);
+    CREATE INDEX IF NOT EXISTS idx_verification_gates_task ON verification_gates(task_id);
+
+    CREATE TABLE IF NOT EXISTS gate_runs (
+      id TEXT PRIMARY KEY,
+      gate_id TEXT NOT NULL REFERENCES verification_gates(id) ON DELETE CASCADE,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      run_id TEXT REFERENCES execution_runs(id) ON DELETE SET NULL,
+      attempt_number INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL,
+      exit_code INTEGER,
+      stdout TEXT NOT NULL DEFAULT '',
+      stderr TEXT NOT NULL DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_gate_runs_task ON gate_runs(task_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_gate_runs_pipeline ON gate_runs(pipeline_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS blueprints (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'custom',
+      is_builtin INTEGER NOT NULL DEFAULT 0,
+      autonomy_mode TEXT NOT NULL DEFAULT 'autopilot',
+      default_budget_usd REAL,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pipeline_contracts (
+      id TEXT PRIMARY KEY,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'draft',
+      spec_markdown TEXT NOT NULL DEFAULT '',
+      acceptance_json TEXT NOT NULL DEFAULT '[]',
+      clarifications_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      frozen_at TEXT,
+      UNIQUE(pipeline_id, version)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_contracts_pipeline ON pipeline_contracts(pipeline_id, version);
+
+    CREATE TABLE IF NOT EXISTS blackboard_entries (
+      id TEXT PRIMARY KEY,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+      agent_id TEXT,
+      category TEXT NOT NULL DEFAULT 'note',
+      key TEXT NOT NULL,
+      value TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(pipeline_id, category, key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_blackboard_pipeline ON blackboard_entries(pipeline_id, category);
+
+    -- AgentFlow 2.2: Cross-project Playbooks, Guardrail Policies, Time-Travel Checkpoints, QA Artifacts, Webhooks
+    CREATE TABLE IF NOT EXISTS playbooks (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'lesson',
+      trigger_pattern TEXT NOT NULL DEFAULT '',
+      guidance TEXT NOT NULL,
+      source_pipeline_id TEXT,
+      source_task_id TEXT,
+      confidence REAL NOT NULL DEFAULT 0.8,
+      usage_count INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_playbooks_enabled ON playbooks(enabled, category);
+
+    CREATE TABLE IF NOT EXISTS guardrail_policies (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      pattern TEXT NOT NULL,
+      action TEXT NOT NULL DEFAULT 'require_approval',
+      description TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS task_checkpoints (
+      id TEXT PRIMARY KEY,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      run_id TEXT REFERENCES execution_runs(id) ON DELETE SET NULL,
+      label TEXT NOT NULL,
+      git_sha TEXT NOT NULL,
+      branch_name TEXT NOT NULL DEFAULT '',
+      worktree_path TEXT,
+      task_status TEXT NOT NULL DEFAULT 'running',
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_checkpoints_task ON task_checkpoints(task_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS gate_artifacts (
+      id TEXT PRIMARY KEY,
+      gate_run_id TEXT NOT NULL REFERENCES gate_runs(id) ON DELETE CASCADE,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL DEFAULT 'screenshot',
+      file_path TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'image/png',
+      meta_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_gate_artifacts_task ON gate_artifacts(task_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_gate_artifacts_run ON gate_artifacts(gate_run_id);
+
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      delivery_id TEXT,
+      external_ref TEXT NOT NULL DEFAULT '',
+      pipeline_id TEXT REFERENCES pipelines(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'processed',
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_created ON webhook_deliveries(created_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_deliveries_dedup ON webhook_deliveries(source, delivery_id) WHERE delivery_id IS NOT NULL;
+  `);
 
   // Migration: backfill task_cycles and execution_runs.cycle_id for older data.
   try {

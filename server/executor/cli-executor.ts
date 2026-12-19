@@ -353,6 +353,7 @@ export class CLIExecutor implements BaseExecutor {
   private checkCommand(command: string): Promise<boolean> {
     return new Promise((resolve) => {
       const proc = spawn('which', [command], { stdio: 'pipe' });
+      proc.stdin?.end();
       proc.on('close', (code) => resolve(code === 0));
       proc.on('error', () => resolve(false));
     });

@@ -242,6 +242,7 @@ export function backfillRunUsageMetrics(db?: Database.Database): void {
       model_used
     FROM execution_runs
     WHERE status != 'running'
+      AND (pricing_snapshot_json IS NULL OR pricing_source IS NULL)
   `).all() as ExecutionRunUsageRow[];
 
   const updateRun = resolvedDb.prepare(`

@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { getDb } from '../db/connection.js';
+import { decrypt } from '../lib/crypto.js';
 import { getProviderKey, getModelCliFlag } from '../lib/provider-utils.js';
 import type { BaseExecutor, ExecutorInput, ExecutorResult } from './types.js';
 
@@ -17,7 +18,7 @@ function getProviderApiConfig(providerKey: string): ProviderApiConfig {
     .get(providerKey) as { execution_mode: string; api_key: string | null } | undefined;
   return {
     executionMode: row?.execution_mode === 'api' ? 'api' : 'cli',
-    apiKey: row?.api_key ?? null,
+    apiKey: row?.api_key ? (decrypt(row.api_key) || null) : null,
   };
 }
 
@@ -45,7 +46,17 @@ export class APIExecutor implements BaseExecutor {
 
     const startTime = Date.now();
     this.aborted = false;
+    let timedOut = false;
     this.abortController = new AbortController();
+
+    const timeoutMs = Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+      ? input.timeoutMs
+      : 30 * 60_000;
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      this.abortController?.abort();
+    }, timeoutMs);
+    timeoutHandle.unref?.();
 
     const modelId = getModelCliFlag(input.model) ?? input.model;
 
@@ -63,6 +74,16 @@ export class APIExecutor implements BaseExecutor {
     } catch (err) {
       const durationMs = Date.now() - startTime;
       const message = err instanceof Error ? err.message : String(err);
+      if (timedOut) {
+        return {
+          output: '',
+          exitCode: 124,
+          tokens: 0,
+          durationMs,
+          stderr: `TIMEOUT: API call exceeded ${Math.round(timeoutMs / 1000)}s`,
+          artifacts: [],
+        };
+      }
       if (this.aborted) {
         return {
           output: '',
@@ -82,6 +103,7 @@ export class APIExecutor implements BaseExecutor {
         artifacts: [],
       };
     } finally {
+      clearTimeout(timeoutHandle);
       this.abortController = null;
     }
   }
@@ -112,12 +134,16 @@ export class APIExecutor implements BaseExecutor {
       }
     }
     const final = await stream.finalMessage();
-    const tokens = (final.usage?.input_tokens ?? 0) + (final.usage?.output_tokens ?? 0);
+    const inputTokens = final.usage?.input_tokens ?? 0;
+    const outputTokens = final.usage?.output_tokens ?? 0;
+    const tokens = inputTokens + outputTokens;
 
     return {
       output,
       exitCode: 0,
       tokens,
+      inputTokens,
+      outputTokens,
       durationMs: Date.now() - startTime,
       stderr: '',
       artifacts: [],
@@ -150,6 +176,8 @@ export class APIExecutor implements BaseExecutor {
     );
 
     let output = '';
+    let inputTokens = 0;
+    let outputTokens = 0;
     let tokens = 0;
     for await (const chunk of stream) {
       const delta = chunk.choices[0]?.delta?.content;
@@ -158,7 +186,9 @@ export class APIExecutor implements BaseExecutor {
         onStdout?.(delta);
       }
       if (chunk.usage) {
-        tokens = (chunk.usage.prompt_tokens ?? 0) + (chunk.usage.completion_tokens ?? 0);
+        inputTokens = chunk.usage.prompt_tokens ?? 0;
+        outputTokens = chunk.usage.completion_tokens ?? 0;
+        tokens = inputTokens + outputTokens;
       }
     }
 
@@ -166,6 +196,8 @@ export class APIExecutor implements BaseExecutor {
       output,
       exitCode: 0,
       tokens,
+      inputTokens,
+      outputTokens,
       durationMs: Date.now() - startTime,
       stderr: '',
       artifacts: [],
@@ -192,7 +224,9 @@ export class APIExecutor implements BaseExecutor {
 
     let output = '';
     for await (const chunk of result.stream) {
-      if (this.aborted) break;
+      if (this.aborted || this.abortController?.signal.aborted) {
+        throw new Error('Request aborted');
+      }
       const text = chunk.text();
       if (text) {
         output += text;
@@ -202,12 +236,16 @@ export class APIExecutor implements BaseExecutor {
 
     const final = await result.response;
     const usage = final.usageMetadata;
-    const tokens = (usage?.promptTokenCount ?? 0) + (usage?.candidatesTokenCount ?? 0);
+    const inputTokens = usage?.promptTokenCount ?? 0;
+    const outputTokens = usage?.candidatesTokenCount ?? 0;
+    const tokens = inputTokens + outputTokens;
 
     return {
       output,
       exitCode: 0,
       tokens,
+      inputTokens,
+      outputTokens,
       durationMs: Date.now() - startTime,
       stderr: '',
       artifacts: [],

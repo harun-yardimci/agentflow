@@ -264,11 +264,11 @@ function getRepairModel(model: string): string {
     case 'claude':
       return 'claude:haiku';
     case 'gemini':
-      return 'gemini:2.5-flash';
+      return 'gemini:4-hydrogen';
     case 'codex':
-      return 'codex:gpt-5.6-luna';
+      return 'codex:gpt-6.2-sol';
     case 'antigravity':
-      return 'antigravity:gemini-3.7-flash';
+      return 'antigravity:gemini-4-hydrogen';
     default:
       return model;
   }

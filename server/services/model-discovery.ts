@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { getDb } from '../db/connection.js';
+import { decrypt } from '../lib/crypto.js';
 
 // ─── Types ───
 
@@ -45,21 +46,32 @@ function exec(cmd: string): string {
   }
 }
 
+const SAFE_BIN_RE = /^[a-zA-Z0-9._-]+$/;
+const UNSAFE_PATH_CHARS_RE = /[\n\r"$`\\;|&<>]/;
+
+function isSafePath(value: string): boolean {
+  return value.length > 0 && !UNSAFE_PATH_CHARS_RE.test(value);
+}
+
 function which(bin: string): string | null {
+  if (!SAFE_BIN_RE.test(bin)) return null;
   const result = exec(`which ${bin}`);
-  return result || null;
+  if (!result || !isSafePath(result)) return null;
+  return result;
 }
 
 /** Resolve the npm package root for a globally-installed CLI binary */
 function resolvePackageDir(binPath: string): string | null {
+  if (!isSafePath(binPath)) return null;
   // Use realpath to resolve all symlinks to the absolute path
   const realPath = exec(`realpath "${binPath}" 2>/dev/null`);
-  if (!realPath) return null;
+  if (!realPath || !isSafePath(realPath)) return null;
 
   // Walk up from the resolved path to find package.json
   const parts = realPath.split('/');
   for (let i = parts.length - 1; i >= 2; i--) {
     const candidate = parts.slice(0, i).join('/');
+    if (!isSafePath(candidate)) continue;
     const hasPackageJson = exec(`test -f "${candidate}/package.json" && echo yes`);
     if (hasPackageJson === 'yes') return candidate;
   }
@@ -70,7 +82,7 @@ function resolvePackageDir(binPath: string): string | null {
 // ─── Claude Discovery ───
 
 // Tiers that also expose their previous version as a `<tier>-legacy` model.
-const LEGACY_TIERS = new Set(['fable', 'opus', 'sonnet']);
+const LEGACY_TIERS = new Set(['fable', 'opus', 'sonnet', 'haiku']);
 
 function discoverClaudeModels(): DiscoveredModel[] {
   const binPath = which('claude');
@@ -286,15 +298,15 @@ function discoverGeminiModels(): DiscoveredModel[] {
 
   const allIds = raw.split('\n').map((s) => s.trim()).filter(Boolean);
 
-  // Filter to clean model names (gemini-X.Y-pro, gemini-X-flash, etc.)
-  const modelPattern = /^gemini-(\d+(?:\.\d+)?)-(pro|flash)(-lite)?(-\w+)?$/;
+  // Filter to clean model names (gemini-4-carbon, gemini-4-neon, gemini-3.8-flash, gemini-2.5-pro, etc.)
+  const modelPattern = /^gemini-(\d+(?:\.\d+)?)-(carbon|neon|hydrogen|pro|flash)(-lite)?(-\w+)?$/;
   const modelIds = allIds.filter((id) => modelPattern.test(id));
 
-  // Group by base family (gemini-2.5-pro, gemini-3-flash, etc.)
+  // Group by base family (gemini-4-carbon, gemini-3.8-flash, gemini-2.5-pro, etc.)
   const families = new Map<string, string[]>();
 
   for (const id of modelIds) {
-    const match = id.match(/^(gemini-\d+(?:\.\d+)?-(?:pro|flash)(?:-lite)?)/);
+    const match = id.match(/^(gemini-\d+(?:\.\d+)?-(?:carbon|neon|hydrogen|pro|flash)(?:-lite)?)/);
     if (!match) continue;
     const base = match[1]!;
     const existing = families.get(base) ?? [];
@@ -303,16 +315,20 @@ function discoverGeminiModels(): DiscoveredModel[] {
   }
 
   const sortPriority: Record<string, number> = {
-    'gemini-3.1-pro': 0,
-    'gemini-3.1-flash-lite': 1,
-    'gemini-3-pro': 2,
-    'gemini-3-flash': 3,
-    'gemini-2.5-pro': 4,
-    'gemini-2.5-flash': 5,
-    'gemini-2.0-flash': 6,
-    'gemini-2.0-pro': 7,
-    'gemini-1.5-pro': 8,
-    'gemini-1.5-flash': 9,
+    'gemini-4-carbon': 0,
+    'gemini-4-neon': 1,
+    'gemini-4-hydrogen': 2,
+    'gemini-3.8-flash': 3,
+    'gemini-3.1-pro': 4,
+    'gemini-3.1-flash-lite': 5,
+    'gemini-3-pro': 6,
+    'gemini-3-flash': 7,
+    'gemini-2.5-pro': 8,
+    'gemini-2.5-flash': 9,
+    'gemini-2.0-flash': 10,
+    'gemini-2.0-pro': 11,
+    'gemini-1.5-pro': 12,
+    'gemini-1.5-flash': 13,
   };
 
   const results: DiscoveredModel[] = [];
@@ -342,19 +358,62 @@ function discoverGeminiModels(): DiscoveredModel[] {
 
 // ─── Antigravity Discovery ───
 
-// Keep discovery presence-based and mirror the supported Gemini families. agy's
-// model slugs include reasoning effort, while AgentFlow exposes one entry per family.
-// Use the highest-effort variant and newest-first order so 3.8 is the default; the
-// superseded Flash families stay selectable but are flagged `legacy`.
+const DEFAULT_ANTIGRAVITY_MODELS: DiscoveredModel[] = [
+  { id: 'antigravity:gemini-4-neon',     provider: 'antigravity', label: 'Gemini 4 Neon',          cliFlag: 'gemini-4-neon-high',     sortOrder: 0 },
+  { id: 'antigravity:gemini-4-carbon',   provider: 'antigravity', label: 'Gemini 4 Carbon',        cliFlag: 'gemini-4-carbon-high',   sortOrder: 1 },
+  { id: 'antigravity:gemini-4-hydrogen', provider: 'antigravity', label: 'Gemini 4 Hydrogen',      cliFlag: 'gemini-4-hydrogen-high', sortOrder: 2 },
+  { id: 'antigravity:claude-opus-5-5',   provider: 'antigravity', label: 'Claude Opus 5.5 (agy)',  cliFlag: 'claude-opus-5-5-high',   sortOrder: 3 },
+  { id: 'antigravity:claude-sonnet-5-5', provider: 'antigravity', label: 'Claude Sonnet 5.5 (agy)', cliFlag: 'claude-sonnet-5-5-high', sortOrder: 4 },
+  { id: 'antigravity:gemini-3.8-flash',  provider: 'antigravity', label: 'Gemini 3.8 Flash',       cliFlag: 'gemini-3.8-flash-high',  sortOrder: 5, legacy: true },
+  { id: 'antigravity:gemini-3.7-flash',  provider: 'antigravity', label: 'Gemini 3.7 Flash',       cliFlag: 'gemini-3.7-flash-high',  sortOrder: 6, legacy: true },
+  { id: 'antigravity:gemini-3.1-pro',    provider: 'antigravity', label: 'Gemini 3.1 Pro',         cliFlag: 'gemini-3.1-pro-high',    sortOrder: 7, legacy: true },
+];
+
+// Query `agy models` dynamically so newly shipped Gemini 4 / Claude 5.x families
+// appear immediately; fall back to the curated Gemini 4 + Claude 5.5 catalog if
+// offline or if the CLI returns empty output.
 function discoverAntigravityModels(): DiscoveredModel[] {
   if (!which('agy')) return [];
-  return [
-    { id: 'antigravity:gemini-3.8-flash', provider: 'antigravity', label: 'Gemini 3.8 Flash', cliFlag: 'gemini-3.8-flash-high', sortOrder: 0 },
-    { id: 'antigravity:gemini-3.7-flash', provider: 'antigravity', label: 'Gemini 3.7 Flash', cliFlag: 'gemini-3.7-flash-high', sortOrder: 1 },
-    { id: 'antigravity:gemini-3.1-pro',   provider: 'antigravity', label: 'Gemini 3.1 Pro',   cliFlag: 'gemini-3.1-pro-high',   sortOrder: 2 },
-    { id: 'antigravity:gemini-3.6-flash', provider: 'antigravity', label: 'Gemini 3.6 Flash', cliFlag: 'gemini-3.6-flash-high', sortOrder: 3, legacy: true },
-    { id: 'antigravity:gemini-3.5-flash', provider: 'antigravity', label: 'Gemini 3.5 Flash', cliFlag: 'gemini-3.5-flash-high', sortOrder: 4, legacy: true },
-  ];
+
+  const raw = exec('agy models 2>/dev/null');
+  if (raw) {
+    const familyMap = new Map<string, { label: string; flags: string[] }>();
+    const effortSuffix = /-(xhigh|high|medium|low)$/;
+
+    for (const line of raw.split('\n')) {
+      const clean = line.replace(/\r/g, '').trim();
+      const match = clean.match(/^([a-z0-9._-]+)\s{2,}(.+)$/);
+      if (!match) continue;
+      const slug = match[1]!;
+      const rawLabel = match[2]!.replace(/\s*\((XHigh|High|Medium|Low)\)\s*$/i, '').trim();
+      const family = slug.replace(effortSuffix, '');
+      const existing = familyMap.get(family) ?? { label: rawLabel, flags: [] };
+      existing.flags.push(slug);
+      familyMap.set(family, existing);
+    }
+
+    if (familyMap.size > 0) {
+      const results: DiscoveredModel[] = [];
+      let idx = 0;
+      for (const [family, info] of familyMap) {
+        const preferredFlag =
+          info.flags.find((f) => f.endsWith('-high')) ??
+          info.flags.find((f) => f.endsWith('-xhigh')) ??
+          info.flags[0]!;
+        const isClaude = family.startsWith('claude-');
+        results.push({
+          id: `antigravity:${family}`,
+          provider: 'antigravity',
+          label: isClaude && !info.label.includes('(agy)') ? `${info.label} (agy)` : info.label,
+          cliFlag: preferredFlag,
+          sortOrder: idx++,
+        });
+      }
+      return results;
+    }
+  }
+
+  return DEFAULT_ANTIGRAVITY_MODELS;
 }
 
 async function discoverAntigravityModelsViaApi(_apiKey: string): Promise<DiscoveredModel[]> {
@@ -468,12 +527,12 @@ async function discoverGeminiModelsViaApi(apiKey: string): Promise<DiscoveredMod
     .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
     .map((m) => m.name.replace(/^models\//, ''));
 
-  const modelPattern = /^gemini-(\d+(?:\.\d+)?)-(pro|flash)(-lite)?(-\w+)?$/;
+  const modelPattern = /^gemini-(\d+(?:\.\d+)?)-(carbon|neon|hydrogen|pro|flash)(-lite)?(-\w+)?$/;
   const filtered = ids.filter((id) => modelPattern.test(id));
 
   const families = new Map<string, string[]>();
   for (const id of filtered) {
-    const match = id.match(/^(gemini-\d+(?:\.\d+)?-(?:pro|flash)(?:-lite)?)/);
+    const match = id.match(/^(gemini-\d+(?:\.\d+)?-(?:carbon|neon|hydrogen|pro|flash)(?:-lite)?)/);
     if (!match) continue;
     const base = match[1]!;
     const existing = families.get(base) ?? [];
@@ -482,14 +541,18 @@ async function discoverGeminiModelsViaApi(apiKey: string): Promise<DiscoveredMod
   }
 
   const sortPriority: Record<string, number> = {
-    'gemini-3.1-pro': 0,
-    'gemini-3.1-flash-lite': 1,
-    'gemini-3-pro': 2,
-    'gemini-3-flash': 3,
-    'gemini-2.5-pro': 4,
-    'gemini-2.5-flash': 5,
-    'gemini-2.0-flash': 6,
-    'gemini-2.0-pro': 7,
+    'gemini-4-carbon': 0,
+    'gemini-4-neon': 1,
+    'gemini-4-hydrogen': 2,
+    'gemini-3.8-flash': 3,
+    'gemini-3.1-pro': 4,
+    'gemini-3.1-flash-lite': 5,
+    'gemini-3-pro': 6,
+    'gemini-3-flash': 7,
+    'gemini-2.5-pro': 8,
+    'gemini-2.5-flash': 9,
+    'gemini-2.0-flash': 10,
+    'gemini-2.0-pro': 11,
   };
 
   const results: DiscoveredModel[] = [];
@@ -586,7 +649,7 @@ export async function discoverModels(providerFilter?: string): Promise<Discovery
       .prepare('SELECT execution_mode, api_key FROM providers WHERE id = ?')
       .get(config.id) as { execution_mode: string; api_key: string | null } | undefined;
     const mode = row?.execution_mode === 'api' ? 'api' : 'cli';
-    const apiKey = row?.api_key ?? null;
+    const apiKey = row?.api_key ? (decrypt(row.api_key) || null) : null;
 
     try {
       let discovered: DiscoveredModel[];

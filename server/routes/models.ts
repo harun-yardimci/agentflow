@@ -8,6 +8,7 @@ import {
 } from '../types/api.js';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
+import { encrypt } from '../lib/crypto.js';
 import { discoverModels } from '../services/model-discovery.js';
 
 const router = Router();
@@ -113,7 +114,7 @@ router.post('/providers', validate(CreateProviderSchema), (req, res) => {
     req.body.sortOrder ?? 0,
     req.body.enabled !== false ? 1 : 0,
     req.body.executionMode ?? 'cli',
-    req.body.apiKey ?? null,
+    req.body.apiKey ? encrypt(req.body.apiKey) : null,
   );
   const row = db.prepare('SELECT * FROM providers WHERE id = ?').get(req.body.id) as ProviderRow;
   res.status(201).json(formatProvider(row));
@@ -134,7 +135,10 @@ router.put('/providers/:id', validate(UpdateProviderSchema), (req, res) => {
   if (req.body.sortOrder !== undefined) { fields.push('sort_order = ?'); values.push(req.body.sortOrder); }
   if (req.body.enabled !== undefined) { fields.push('enabled = ?'); values.push(req.body.enabled ? 1 : 0); }
   if (req.body.executionMode !== undefined) { fields.push('execution_mode = ?'); values.push(req.body.executionMode); }
-  if (req.body.apiKey !== undefined) { fields.push('api_key = ?'); values.push(req.body.apiKey); }
+  if (req.body.apiKey !== undefined) {
+    fields.push('api_key = ?');
+    values.push(req.body.apiKey ? encrypt(req.body.apiKey) : null);
+  }
 
   if (fields.length > 0) {
     values.push(req.params.id!);

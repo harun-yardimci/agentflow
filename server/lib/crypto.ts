@@ -13,6 +13,7 @@ export const SENSITIVE_KEYS = new Set([
   'telegram_bot_token',
   'slack_webhook_url',
   'slack_bot_token',
+  'webhook_secret',
 ]);
 
 /** Get or create the encryption key (stored locally in data/.encryption-key) */
@@ -104,5 +105,6 @@ export function maskValue(value: string): string {
 /** Check if a value looks like a masked placeholder (not a real key) */
 export function isMaskedValue(value: string): boolean {
   if (!value) return false;
+  if (value === '••••••••') return true;
   return value.includes('...') && !value.startsWith('enc:');
 }

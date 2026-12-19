@@ -39,6 +39,9 @@ export interface ExecutorResult {
   exitCode: number;
   /** Token count (estimated or reported) */
   tokens: number;
+  /** Optional input/output token breakdown */
+  inputTokens?: number;
+  outputTokens?: number;
   /** Duration in ms */
   durationMs: number;
   /** Stderr output */
