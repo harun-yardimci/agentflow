@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap');
 @import 'tailwindcss';
 
 @theme {
@@ -310,4 +310,298 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--border-hover);
+}
+
+/* ─── AgentFlow 2.0 Spatial Glass × Sci-Fi Control HUD System ─── */
+
+.font-ui {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.font-display {
+  font-family: 'Space Grotesk', 'Inter', sans-serif;
+}
+
+.hud-void {
+  background: #030305;
+}
+
+.reactor-void {
+  background: #020204;
+}
+
+.reactor-card {
+  background: rgba(9, 10, 14, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+.reactor-card:hover {
+  background: rgba(13, 15, 21, 0.96);
+}
+
+.reactor-core {
+  background: radial-gradient(circle at 50% 35%, #11131a 0%, #07080c 68%, #040508 100%);
+}
+
+@keyframes reactor-breathe {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+.animate-reactor-breathe {
+  animation: reactor-breathe 4.2s ease-in-out infinite;
+}
+
+.hud-grid {
+  background-image:
+    radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.spatial-glass {
+  background: rgba(10, 11, 15, 0.9);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 16px 40px rgba(0, 0, 0, 0.6);
+}
+
+.spatial-pod {
+  background: linear-gradient(165deg, rgba(24, 26, 35, 0.86), rgba(13, 15, 21, 0.94));
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 12px 30px rgba(0, 0, 0, 0.45);
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.spatial-pod:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.spatial-pod-running {
+  border-color: rgba(56, 189, 248, 0.6) !important;
+  box-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.24), 0 0 34px rgba(56, 189, 248, 0.18), 0 14px 32px rgba(0, 0, 0, 0.55) !important;
+}
+
+.spatial-pod-healing {
+  border-color: rgba(244, 63, 94, 0.65) !important;
+  box-shadow: inset 0 1px 0 rgba(251, 113, 133, 0.25), 0 0 34px rgba(244, 63, 94, 0.2), 0 14px 32px rgba(0, 0, 0, 0.55) !important;
+}
+
+.spatial-pod-verified {
+  border-color: rgba(16, 185, 129, 0.42);
+}
+
+.spatial-pod-awaiting {
+  border-color: rgba(245, 158, 11, 0.58) !important;
+  box-shadow: inset 0 1px 0 rgba(251, 191, 36, 0.22), 0 0 28px rgba(245, 158, 11, 0.16), 0 14px 32px rgba(0, 0, 0, 0.55) !important;
+}
+
+@keyframes hud-beam-flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+@keyframes hud-ping {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+.animate-hud-beam {
+  stroke-dasharray: 6 8;
+  animation: hud-beam-flow 1.15s linear infinite;
+}
+
+.animate-hud-ping {
+  animation: hud-ping 2.1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* ─── Type-Specific Micro-Kinetic Card Animations ─── */
+
+@keyframes kinetic-scan-y {
+  0%,
+  100% {
+    transform: translateY(-6px);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translateY(6px);
+    opacity: 1;
+  }
+}
+
+@keyframes kinetic-packet-x {
+  0% {
+    transform: translateX(-8px);
+    opacity: 0;
+  }
+  20%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(9px);
+    opacity: 0;
+  }
+}
+
+@keyframes kinetic-radar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes kinetic-ecg-flow {
+  0% {
+    stroke-dashoffset: 38;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes kinetic-merge-rise {
+  0% {
+    transform: translateY(6px);
+    opacity: 0;
+  }
+  25%,
+  75% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-6px);
+    opacity: 0;
+  }
+}
+
+@keyframes kinetic-layout-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes kinetic-edge-scan {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  30%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(220%);
+    opacity: 0;
+  }
+}
+
+.kinetic-scan-y {
+  animation: kinetic-scan-y 2.8s ease-in-out infinite;
+}
+
+.kinetic-scan-y-fast {
+  animation: kinetic-scan-y 1.3s ease-in-out infinite;
+}
+
+.kinetic-packet-1 {
+  animation: kinetic-packet-x 2.1s linear infinite;
+}
+
+.kinetic-packet-2 {
+  animation: kinetic-packet-x 2.1s linear 0.7s infinite;
+}
+
+.kinetic-packet-3 {
+  animation: kinetic-packet-x 2.1s linear 1.4s infinite;
+}
+
+.kinetic-radar {
+  transform-origin: 12px 12px;
+  animation: kinetic-radar-spin 4.4s linear infinite;
+}
+
+.kinetic-radar-fast {
+  transform-origin: 12px 12px;
+  animation: kinetic-radar-spin 1.8s linear infinite;
+}
+
+.kinetic-ecg {
+  stroke-dasharray: 18 20;
+  animation: kinetic-ecg-flow 1.4s linear infinite;
+}
+
+.kinetic-merge-spark {
+  animation: kinetic-merge-rise 2.4s ease-in-out infinite;
+}
+
+.kinetic-merge-spark-fast {
+  animation: kinetic-merge-rise 1.2s ease-in-out infinite;
+}
+
+.kinetic-layout-a {
+  animation: kinetic-layout-pulse 2.6s ease-in-out infinite;
+}
+
+.kinetic-layout-b {
+  animation: kinetic-layout-pulse 2.6s ease-in-out 0.85s infinite;
+}
+
+.kinetic-layout-c {
+  animation: kinetic-layout-pulse 2.6s ease-in-out 1.7s infinite;
+}
+
+.kinetic-edge-beam {
+  animation: kinetic-edge-scan 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.kinetic-edge-beam-fast {
+  animation: kinetic-edge-scan 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kinetic-scan-y,
+  .kinetic-scan-y-fast,
+  .kinetic-packet-1,
+  .kinetic-packet-2,
+  .kinetic-packet-3,
+  .kinetic-radar,
+  .kinetic-radar-fast,
+  .kinetic-ecg,
+  .kinetic-merge-spark,
+  .kinetic-merge-spark-fast,
+  .kinetic-layout-a,
+  .kinetic-layout-b,
+  .kinetic-layout-c,
+  .kinetic-edge-beam,
+  .kinetic-edge-beam-fast,
+  .animate-reactor-breathe {
+    animation: none !important;
+  }
 }

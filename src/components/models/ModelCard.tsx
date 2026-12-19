@@ -1,6 +1,14 @@
 import { useEffect, useState, type JSX } from 'react';
 import { useModels } from '@/context/ModelContext';
 import { cn } from '@/lib/utils';
+import { CardEdgeRail, StreamKineticGlyph } from '@/components/factory/StreamKineticGlyph';
+
+const PROVIDER_RGB: Record<string, [number, number, number]> = {
+  claude: [245, 158, 11],
+  gemini: [56, 189, 248],
+  codex: [16, 185, 129],
+  antigravity: [167, 139, 250],
+};
 import {
   Badge,
   Button,
@@ -207,42 +215,62 @@ export function ModelCard({
     : 0;
 
   const installHint = INSTALL_HINTS[model];
+  const providerRgb: [number, number, number] = PROVIDER_RGB[model] ?? [148, 163, 184];
 
   return (
     <Card
+      className="reactor-card relative overflow-hidden pl-1.5"
       statusTone={cardTone(installed, enabled, executionMode, hasApiKey)}
-      style={{ borderTopColor: modelMeta.color, borderTopWidth: '2px' }}
-      variant="status-bordered"
+      style={{
+        borderColor: `rgba(${providerRgb.join(',')}, ${ready && enabled ? 0.28 : 0.14})`,
+      }}
     >
-      <CardHeader className="space-y-2 border-b border-border-subtle">
+      <CardEdgeRail energized={ready && enabled} rgb={providerRgb} steady={!(ready && enabled)} />
+      <CardHeader className="space-y-2.5 border-b border-white/[0.06]">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <StatusDot tone={ready && enabled ? 'active' : ready ? 'warning' : 'error'} />
-            <h3 className="font-mono text-sm font-semibold" style={{ color: modelMeta.color }}>
-              {modelMeta.label}
-            </h3>
+          <div className="flex items-center gap-2.5">
+            <div
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
+              style={{
+                backgroundColor: `rgba(${providerRgb.join(',')}, 0.1)`,
+                borderColor: `rgba(${providerRgb.join(',')}, 0.28)`,
+              }}
+            >
+              <StreamKineticGlyph
+                animated={ready && enabled}
+                color={modelMeta.color}
+                energized={ready && enabled}
+                kind={isApi ? 'backend' : 'cli'}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <StatusDot tone={ready && enabled ? 'active' : ready ? 'warning' : 'error'} />
+              <h3 className="font-display text-sm font-semibold" style={{ color: modelMeta.color }}>
+                {modelMeta.label}
+              </h3>
+            </div>
           </div>
           <Badge size="sm" tone={ready ? 'success' : 'error'}>
             {statusLabel}
           </Badge>
         </div>
 
-        <p className="text-xs text-text-secondary">
+        <p className="text-xs text-zinc-400">
           Provider:{' '}
-          <span className="font-mono text-text-primary">
+          <span className="font-mono text-zinc-200">
             {providerLabel} · {isApi ? 'API' : 'CLI'}
           </span>
         </p>
 
-        <div className="rounded-md border border-border-subtle bg-surface-0/60 px-2.5 py-2 space-y-2">
+        <div className="space-y-2.5 rounded-xl border border-white/[0.07] bg-[#040508] p-3">
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5">
-              <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+              <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-zinc-500">
                 Execution mode
               </span>
               <span
                 aria-label={MODE_HELP}
-                className="cursor-help rounded-full border border-border-subtle px-1 font-mono text-[9px] text-text-muted hover:text-text-secondary"
+                className="cursor-help rounded-full border border-white/[0.1] px-1.5 font-mono text-[9px] text-zinc-500 hover:text-zinc-300"
                 title={MODE_HELP}
               >
                 ?
@@ -250,7 +278,7 @@ export function ModelCard({
             </div>
             <div
               aria-label="Execution mode"
-              className="flex gap-0.5 rounded-md border border-border-subtle bg-surface-2 p-0.5"
+              className="flex gap-1 rounded-full border border-white/[0.08] bg-[#08090e] p-1"
               role="group"
             >
               {(['cli', 'api'] as const).map((mode) => {
@@ -259,10 +287,10 @@ export function ModelCard({
                   <button
                     aria-pressed={active}
                     className={cn(
-                      'flex-1 rounded px-2 py-1 font-mono text-[11px] font-semibold uppercase tracking-wide transition-colors disabled:opacity-60',
+                      'flex-1 cursor-pointer rounded-full px-2.5 py-1 font-mono text-[10.5px] font-semibold uppercase tracking-wide transition-all disabled:opacity-60',
                       active
-                        ? 'text-text-primary'
-                        : 'text-text-muted hover:text-text-secondary',
+                        ? 'text-white'
+                        : 'text-zinc-500 hover:text-zinc-300',
                     )}
                     disabled={savingMode}
                     key={mode}
@@ -271,7 +299,11 @@ export function ModelCard({
                     }}
                     style={
                       active
-                        ? { backgroundColor: `${modelMeta.color}26`, boxShadow: `inset 0 0 0 1px ${modelMeta.color}` }
+                        ? {
+                            backgroundColor: `rgba(${providerRgb.join(',')}, 0.2)`,
+                            boxShadow: `inset 0 0 0 1px rgba(${providerRgb.join(',')}, 0.55)`,
+                            color: modelMeta.color,
+                          }
                         : undefined
                     }
                     type="button"
@@ -281,7 +313,7 @@ export function ModelCard({
                 );
               })}
             </div>
-            <p className="font-mono text-[11px] text-text-secondary">
+            <p className="font-mono text-[10.5px] leading-relaxed text-zinc-400">
               {isApi
                 ? 'Uses the provider SDK with your API key — no CLI needed.'
                 : `Runs the local \`${providerDef?.cliCommand ?? model}\` binary — no API key needed.`}
@@ -289,8 +321,8 @@ export function ModelCard({
           </div>
 
           {isApi ? (
-            <div className="space-y-1.5 border-t border-border-subtle pt-2">
-              <label className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+            <div className="space-y-1.5 border-t border-white/[0.07] pt-2.5">
+              <label className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-zinc-500">
                 API Key
               </label>
               <div className="flex gap-1.5">
@@ -312,7 +344,7 @@ export function ModelCard({
               </div>
               {hasApiKey && (
                 <button
-                  className="font-mono text-[10px] text-accent-red hover:underline"
+                  className="cursor-pointer font-mono text-[10px] text-rose-400 hover:underline"
                   disabled={savingKey}
                   onClick={() => void handleRemoveApiKey()}
                   type="button"
@@ -321,15 +353,15 @@ export function ModelCard({
                 </button>
               )}
               {keyError && (
-                <p className="font-mono text-[10px] text-accent-red">{keyError}</p>
+                <p className="font-mono text-[10px] text-rose-400">{keyError}</p>
               )}
             </div>
           ) : (
-            <div className="space-y-2 border-t border-border-subtle pt-2">
+            <div className="space-y-2 border-t border-white/[0.07] pt-2.5">
               <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
-                <span className="uppercase tracking-wide text-text-muted">CLI status</span>
+                <span className="uppercase tracking-[0.12em] text-zinc-500">CLI status</span>
                 <div className="flex items-center gap-2">
-                  <span className={installed ? 'text-accent-green' : 'text-accent-red'}>
+                  <span className={installed ? 'text-emerald-400' : 'text-rose-400'}>
                     {detecting || rechecking
                       ? 'checking…'
                       : installed
@@ -338,52 +370,57 @@ export function ModelCard({
                   </span>
                   <button
                     aria-label="Recheck CLI"
-                    className="text-text-muted hover:text-text-primary disabled:opacity-50"
+                    className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-zinc-400 transition hover:bg-white/[0.08] hover:text-white disabled:opacity-50"
                     disabled={detecting || rechecking}
                     onClick={() => void handleRecheck()}
                     type="button"
                   >
-                    ↻
+                    <svg aria-hidden="true" className={cn('h-3 w-3', (detecting || rechecking) && 'animate-spin')} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 16 16">
+                      <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 3v3h-3" />
+                    </svg>
                   </button>
                 </div>
               </div>
 
               {!installed && !detecting && !rechecking && installHint && (
-                <div className="space-y-1.5 rounded border border-accent-red/30 bg-accent-red-bg/40 p-2">
-                  <div className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+                <div className="space-y-1.5 rounded-lg border border-rose-500/25 bg-rose-500/[0.06] p-2.5">
+                  <div className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-zinc-400">
                     Install via npm
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <code className="flex-1 truncate rounded bg-surface-0 px-2 py-1 font-mono text-[11px] text-text-primary">
+                    <code className="flex-1 truncate rounded-md border border-white/[0.06] bg-[#040508] px-2 py-1 font-mono text-[10.5px] text-zinc-200">
                       {installHint.command}
                     </code>
                     <button
-                      className="rounded border border-border-subtle px-2 py-1 font-mono text-[10px] text-text-secondary hover:bg-surface-2"
+                      className="cursor-pointer rounded-md border border-white/[0.1] bg-white/[0.04] px-2 py-1 font-mono text-[10px] text-zinc-300 transition hover:border-white/[0.22] hover:text-white"
                       onClick={() => void handleCopyCommand(installHint.command)}
                       type="button"
                     >
-                      {copied ? '✓' : 'Copy'}
+                      {copied ? 'Copied' : 'Copy'}
                     </button>
                   </div>
                   <a
-                    className="font-mono text-[10px] text-accent-orange hover:underline"
+                    className="inline-flex items-center gap-1 font-mono text-[10px] text-amber-300 hover:underline"
                     href={installHint.docsUrl}
                     rel="noreferrer"
                     target="_blank"
                   >
-                    View docs →
+                    <span>View docs</span>
+                    <svg aria-hidden="true" className="h-3 w-3" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 16 16">
+                      <path d="M3.5 8h9M9 4.5L12.5 8 9 11.5" />
+                    </svg>
                   </a>
                 </div>
               )}
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
-            <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+          <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] pt-2.5">
+            <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-zinc-500">
               Models
             </span>
             <button
-              className="font-mono text-[10px] text-accent-orange hover:underline disabled:cursor-not-allowed disabled:text-text-muted disabled:no-underline"
+              className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-[10px] text-amber-300 transition hover:text-amber-200 disabled:cursor-not-allowed disabled:text-zinc-600"
               disabled={!canSync || syncing}
               onClick={() => void handleSyncModels()}
               title={
@@ -395,19 +432,22 @@ export function ModelCard({
               }
               type="button"
             >
-              {syncing ? 'syncing…' : `↻ Sync via ${isApi ? 'API' : 'CLI'}`}
+              <svg aria-hidden="true" className={cn('h-3 w-3', syncing && 'animate-spin')} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 16 16">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 3v3h-3" />
+              </svg>
+              {syncing ? 'syncing…' : `Sync via ${isApi ? 'API' : 'CLI'}`}
             </button>
           </div>
 
           {syncResult && (
             syncResult.error ? (
-              <p className="font-mono text-[10px] text-accent-red">
+              <p className="font-mono text-[10px] text-rose-400">
                 {syncResult.error}
               </p>
             ) : syncCounts === 0 ? (
-              <p className="font-mono text-[10px] text-text-muted">Up to date</p>
+              <p className="font-mono text-[10px] text-zinc-500">Up to date</p>
             ) : (
-              <p className="font-mono text-[10px] text-accent-green">
+              <p className="font-mono text-[10px] text-emerald-400">
                 {syncResult.added.length > 0 && `+${syncResult.added.length} added `}
                 {syncResult.updated.length > 0 && `${syncResult.updated.length} updated `}
                 {syncResult.removed.length > 0 && `-${syncResult.removed.length} removed`}
@@ -419,38 +459,38 @@ export function ModelCard({
 
       <CardBody className="space-y-2.5">
         <div className="flex items-center justify-between text-[11px]">
-          <span className="font-mono uppercase tracking-wide text-text-muted">Tasks</span>
-          <span className="font-mono font-semibold text-text-primary">{stats.taskCount}</span>
+          <span className="font-mono uppercase tracking-wide text-zinc-500">Tasks</span>
+          <span className="font-mono font-semibold text-zinc-100 tabular-nums">{stats.taskCount}</span>
         </div>
         <div className="flex items-center justify-between text-[11px]">
-          <span className="font-mono uppercase tracking-wide text-text-muted">Tokens</span>
-          <span className="font-mono font-semibold text-text-primary">
+          <span className="font-mono uppercase tracking-wide text-zinc-500">Tokens</span>
+          <span className="font-mono font-semibold text-zinc-100 tabular-nums">
             {stats.tokens.toLocaleString()}
           </span>
         </div>
         <div className="flex items-center justify-between text-[11px]">
-          <span className="font-mono uppercase tracking-wide text-text-muted">Avg Duration</span>
-          <span className="font-mono font-semibold text-text-primary">{stats.avgDurationLabel}</span>
+          <span className="font-mono uppercase tracking-wide text-zinc-500">Avg Duration</span>
+          <span className="font-mono font-semibold text-zinc-100 tabular-nums">{stats.avgDurationLabel}</span>
         </div>
         <div className="flex items-center justify-between text-[11px]">
-          <span className="font-mono uppercase tracking-wide text-text-muted">Success</span>
-          <span className="font-mono font-semibold text-text-primary">
+          <span className="font-mono uppercase tracking-wide text-zinc-500">Success</span>
+          <span className="font-mono font-semibold text-zinc-100 tabular-nums">
             {stats.successRate.toFixed(1)}%
           </span>
         </div>
         <div className="flex items-center justify-between text-[11px]">
-          <span className="font-mono uppercase tracking-wide text-text-muted">Total Cost</span>
-          <span className="font-mono font-semibold text-text-primary">
+          <span className="font-mono uppercase tracking-wide text-zinc-500">Total Cost</span>
+          <span className="font-mono font-semibold text-zinc-100 tabular-nums">
             ${stats.totalCost.toFixed(4)}
           </span>
         </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[10px] text-text-muted">
+        <div className="space-y-1.5 pt-1">
+          <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500 tabular-nums">
             <span>Share</span>
             <span>{share}%</span>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-surface-0">
+          <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
             <div
               className="h-full rounded-full transition-all duration-500"
               style={{ backgroundColor: modelMeta.color, width: `${share}%` }}
@@ -460,7 +500,7 @@ export function ModelCard({
       </CardBody>
 
       <CardFooter className="flex items-center justify-between">
-        <span className="font-mono text-[10px] text-text-muted">
+        <span className="font-mono text-[10px] text-zinc-500">
           {enabled ? 'Enabled for execution' : 'Disabled'}
         </span>
         <Button

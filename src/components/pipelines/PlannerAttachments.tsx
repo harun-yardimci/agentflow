@@ -127,18 +127,18 @@ export function PlannerAttachments({
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
           <h4
-            className="font-mono text-[11px] font-semibold uppercase tracking-[0.1em] text-text-secondary"
+            className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-400"
             id="planner-context-files"
           >
             Context Files
           </h4>
           {selectedAttachments.length > 0 && (
-            <span className="rounded-sm bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-text-dim">
+            <span className="rounded-full border border-white/[0.1] bg-white/[0.05] px-2 py-0.5 font-mono text-[9.5px] text-zinc-300">
               {selectedAttachments.length} selected
             </span>
           )}
         </div>
-        <p className="text-[11px] text-text-dim">
+        <p className="text-[11px] text-zinc-500">
           These files will be read by the AI to help plan the tasks.
         </p>
       </div>
@@ -150,11 +150,11 @@ export function PlannerAttachments({
           onDelete={handleRemoveSelection}
         />
       ) : (
-        <div className="rounded-md border border-dashed border-border-secondary bg-surface-1 px-3 py-4 text-center">
-          <p className="font-mono text-[11px] text-text-secondary">
+        <div className="rounded-xl border border-dashed border-white/[0.09] bg-[#06070b] px-3 py-4 text-center">
+          <p className="font-mono text-[11px] text-zinc-300">
             No context files selected
           </p>
-          <p className="mt-1 text-[10px] text-text-dim">
+          <p className="mt-1 text-[10px] text-zinc-500">
             Upload new files or choose from this pipeline before generating the plan.
           </p>
         </div>
@@ -162,40 +162,40 @@ export function PlannerAttachments({
 
       <div
         className={cn(
-          'rounded-md border border-border-secondary bg-surface-1 px-3 py-2',
-          estimatedContextBytes >= MAX_CONTEXT_BYTES && 'border-accent-red/40 bg-accent-red-bg/40',
+          'rounded-xl border border-white/[0.08] bg-[#08090e] px-3.5 py-2.5',
+          estimatedContextBytes >= MAX_CONTEXT_BYTES && 'border-rose-500/40 bg-rose-500/10',
           estimatedContextBytes >= WARN_CONTEXT_BYTES
             && estimatedContextBytes < MAX_CONTEXT_BYTES
-            && 'border-amber-500/30 bg-amber-500/5',
+            && 'border-amber-500/35 bg-amber-500/[0.07]',
         )}
       >
         <p className={cn('font-mono text-[10px] uppercase', contextWarningTone)}>
           {selectedAttachments.length} file{selectedAttachments.length === 1 ? '' : 's'} selected
-          {selectedAttachments.length > 0 && ` • est. ${formatBytes(estimatedContextBytes)} prompt context`}
+          {selectedAttachments.length > 0 && ` · est. ${formatBytes(estimatedContextBytes)} prompt context`}
         </p>
-        <p className="mt-1 text-[10px] text-text-dim">
+        <p className="mt-1 text-[10px] text-zinc-500">
           Text files are capped at 32 KB each and 128 KB total before the planner prompt is built.
         </p>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
         <Button
-          className="h-8 px-2 text-[10px]"
+          className="h-8 px-2.5 text-[10px]"
           disabled={disabled || attachments.length === 0}
           onClick={() => setShowAttachmentPicker((prev) => !prev)}
           variant="secondary"
         >
           {showAttachmentPicker ? 'Hide Available Files' : `Choose From Available (${attachments.length})`}
         </Button>
-        <span className="text-[10px] text-text-dim">
+        <span className="text-[10px] text-zinc-500">
           Includes files from pipeline and task uploads. New uploads are added to the pipeline.
         </span>
       </div>
 
       {showAttachmentPicker && (
-        <div className="max-h-[180px] space-y-1 overflow-y-auto rounded-md border border-border-secondary bg-surface-1 p-1.5">
+        <div className="max-h-[180px] space-y-1 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#06070b] p-1.5">
           {attachments.length === 0 ? (
-            <p className="px-2 py-3 text-[11px] text-text-dim">
+            <p className="px-2 py-3 text-[11px] text-zinc-500">
               No attachments available yet.
             </p>
           ) : (
@@ -207,10 +207,10 @@ export function PlannerAttachments({
                 <button
                   aria-pressed={isSelected}
                   className={cn(
-                    'flex w-full items-center justify-between gap-3 rounded-md border px-2.5 py-2 text-left transition-colors',
+                    'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border px-2.5 py-2 text-left transition-colors',
                     isSelected
-                      ? 'border-accent-orange/45 bg-accent-orange-bg text-accent-orange'
-                      : 'border-transparent bg-surface-0 text-text-secondary hover:border-border-hover hover:bg-surface-2',
+                      ? 'border-amber-400/50 bg-amber-500/12 text-amber-200'
+                      : 'border-transparent bg-[#08090e] text-zinc-300 hover:border-white/[0.15] hover:bg-white/[0.05]',
                   )}
                   disabled={disabled}
                   key={attachment.id}
@@ -221,8 +221,8 @@ export function PlannerAttachments({
                     <p className="truncate text-[11px] font-medium text-current">
                       {attachment.originalName}
                     </p>
-                    <p className="mt-0.5 font-mono text-[10px] text-text-dim">
-                      {formatBytes(attachment.sizeBytes)} • {attachment.mimeType} • <span className="uppercase">{sourceLabel}</span>
+                    <p className="mt-0.5 font-mono text-[10px] text-zinc-500">
+                      {formatBytes(attachment.sizeBytes)} · {attachment.mimeType} · <span className="uppercase">{sourceLabel}</span>
                     </p>
                   </div>
                   <span className="font-mono text-[10px] uppercase">
@@ -236,7 +236,7 @@ export function PlannerAttachments({
       )}
 
       <FileDropZone
-        className="border-border-secondary bg-surface-1 hover:border-accent-orange/40"
+        className="border-white/[0.1] bg-[#06070b] hover:border-amber-400/45"
         compact={attachments.length > 0}
         disabled={disabled || uploading}
         onFiles={handleFiles}

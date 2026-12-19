@@ -191,40 +191,51 @@ export function SpawnTasksView({ items }: { items: SpawnItem[] }) {
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="rounded border border-accent-orange/30 bg-accent-orange/5">
+    <div className="overflow-hidden rounded-xl border border-amber-400/30 bg-amber-500/[0.06]">
       <button
-        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-surface-2/50"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-white/[0.04]"
         onClick={() => setExpanded(!expanded)}
         type="button"
       >
-        <span className="font-mono text-[10px] font-semibold text-accent-orange">SPAWN</span>
-        <span className="font-mono text-[10px] text-text-secondary">
+        <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[9px] font-semibold text-amber-300">
+          SPAWN
+        </span>
+        <span className="font-mono text-[10.5px] text-zinc-300">
           {items.length} follow-up task{items.length > 1 ? 's' : ''}
         </span>
-        <span className="ml-auto font-mono text-[9px] text-text-dim">
-          {expanded ? '[-]' : '[+]'}
-        </span>
+        <svg
+          aria-hidden="true"
+          className={`ml-auto h-3 w-3 text-zinc-500 transition-transform ${expanded ? 'rotate-90' : ''}`}
+          fill="none"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          viewBox="0 0 12 12"
+        >
+          <path d="M4 2.5L8 6l-4 3.5" />
+        </svg>
       </button>
       {expanded && (
-        <div className="space-y-1.5 border-t border-accent-orange/20 px-3 py-2">
+        <div className="space-y-1.5 border-t border-amber-400/20 bg-[#040508] px-3 py-2.5">
           {items.map((item, i) => (
-            <div key={i} className="rounded bg-surface-0/50 px-2.5 py-1.5">
+            <div key={i} className="rounded-lg border border-white/[0.06] bg-[#08090e] px-2.5 py-2">
               <div className="flex items-center gap-2">
-                <span className="font-mono text-[10px] font-semibold text-text-primary">
+                <span className="font-mono text-[10.5px] font-semibold text-zinc-100">
                   {item.name}
                 </span>
                 {item.priority && (
-                  <span className={`font-mono text-[9px] ${priorityColors[item.priority] ?? 'text-text-dim'}`}>
+                  <span className={`font-mono text-[9px] uppercase ${priorityColors[item.priority] ?? 'text-zinc-500'}`}>
                     {item.priority}
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 flex items-center gap-2 font-mono text-[9px] text-text-dim">
+              <div className="mt-0.5 flex items-center gap-2 font-mono text-[9.5px] text-zinc-500">
                 <span>{item.agentId}</span>
                 {item.model && <span>{item.model}</span>}
                 {item.approval && <span>{item.approval}</span>}
               </div>
-              <p className="mt-1 line-clamp-2 text-[10px] leading-4 text-text-secondary">
+              <p className="mt-1 line-clamp-2 text-[10.5px] leading-4 text-zinc-400">
                 {item.input}
               </p>
             </div>
@@ -277,39 +288,50 @@ export function ToolUseBlockView({
   const label = summary ?? toolName;
 
   return (
-    <div className="group rounded border border-border-secondary bg-surface-0/50">
+    <div className="group overflow-hidden rounded-xl border border-white/[0.08] bg-[#08090e]">
       {/* Header */}
       <button
-        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-surface-2/50"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-zinc-400 transition-colors hover:bg-white/[0.04]"
         onClick={() => setExpanded(!expanded)}
         type="button"
       >
         <ToolIconSvg icon={icon} />
-        <span className="font-mono text-[10px] font-semibold text-accent-orange">
+        <span className="font-mono text-[10.5px] font-semibold text-amber-300">
           {toolName}
         </span>
         {summary && (
-          <span className="truncate font-mono text-[10px] text-text-dim">
+          <span className="truncate font-mono text-[10px] text-zinc-400">
             {summary}
           </span>
         )}
-        <span className="ml-auto font-mono text-[9px] text-text-dim">
-          {expanded ? '[-]' : '[+]'}
-        </span>
         {isError && (
-          <span className="text-[9px] font-semibold text-accent-red">ERR</span>
+          <span className="rounded-full border border-rose-500/35 bg-rose-500/15 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-rose-300">
+            ERR
+          </span>
         )}
+        <svg
+          aria-hidden="true"
+          className={`ml-auto h-3 w-3 shrink-0 text-zinc-500 transition-transform ${expanded ? 'rotate-90' : ''}`}
+          fill="none"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          viewBox="0 0 12 12"
+        >
+          <path d="M4 2.5L8 6l-4 3.5" />
+        </svg>
       </button>
 
       {/* Expanded content */}
       {expanded && (
-        <div className="space-y-1 border-t border-border-secondary px-2.5 py-2">
+        <div className="space-y-2 border-t border-white/[0.07] bg-[#040508] px-3 py-2.5">
           {/* Tool input */}
           <div>
-            <p className="font-mono text-[9px] font-semibold uppercase tracking-wider text-text-dim">
+            <p className="font-mono text-[9px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
               Input
             </p>
-            <pre className="mt-0.5 max-h-[200px] overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-4 text-text-secondary">
+            <pre className="mt-1 max-h-[200px] overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-zinc-300">
               {truncate(formatToolInput(toolName, input), MAX_TOOL_INPUT_PREVIEW)}
             </pre>
           </div>
@@ -317,10 +339,10 @@ export function ToolUseBlockView({
           {/* Tool result */}
           {resultText && (
             <div>
-              <p className={`font-mono text-[9px] font-semibold uppercase tracking-wider ${isError ? 'text-accent-red' : 'text-text-dim'}`}>
+              <p className={`font-mono text-[9px] font-semibold uppercase tracking-[0.14em] ${isError ? 'text-rose-400' : 'text-zinc-500'}`}>
                 {isError ? 'Error' : 'Result'}
               </p>
-              <pre className={`mt-0.5 max-h-[200px] overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-4 ${isError ? 'text-accent-red/80' : 'text-text-dim'}`}>
+              <pre className={`mt-1 max-h-[200px] overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 ${isError ? 'text-rose-300/90' : 'text-zinc-400'}`}>
                 {truncate(resultText, MAX_RESULT_PREVIEW)}
               </pre>
             </div>
@@ -341,25 +363,25 @@ function ToolResultBlockView({
   isError?: boolean;
 }) {
   return (
-    <div className="rounded border border-border-secondary bg-surface-0/50 px-2.5 py-2">
+    <div className="rounded-xl border border-white/[0.08] bg-[#040508] px-3 py-2.5">
       <div className="flex items-center gap-2">
-        <span className="font-mono text-[10px] font-semibold text-text-secondary">
+        <span className="font-mono text-[10px] font-semibold text-zinc-300">
           Tool result
         </span>
         {toolId && (
-          <span className="truncate font-mono text-[10px] text-text-dim">
+          <span className="truncate font-mono text-[10px] text-zinc-500">
             {toolId}
           </span>
         )}
         {isError && (
-          <span className="ml-auto text-[9px] font-semibold text-accent-red">
+          <span className="ml-auto rounded-full border border-rose-500/35 bg-rose-500/15 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-rose-300">
             ERR
           </span>
         )}
       </div>
       <pre
-        className={`mt-1 max-h-[200px] overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-4 ${
-          isError ? 'text-accent-red/80' : 'text-text-dim'
+        className={`mt-1.5 max-h-[200px] overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 ${
+          isError ? 'text-rose-300/90' : 'text-zinc-400'
         }`}
       >
         {truncate(content, MAX_RESULT_PREVIEW)}

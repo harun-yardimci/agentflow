@@ -263,34 +263,37 @@ export function ModelSelector({
           }
         }}
         className={cn(
-          'flex w-full items-center gap-2 rounded-md border border-border-secondary bg-surface-1',
-          'font-mono transition-colors hover:border-border-hover',
-          isSmall ? 'px-2 py-1 text-[9px]' : 'px-2.5 py-1.5 text-[10px]',
-          open && 'border-border-hover',
+          'flex w-full cursor-pointer items-center gap-2 rounded-lg border border-white/[0.1] bg-[#050609]',
+          'font-mono transition-colors hover:border-white/[0.22]',
+          isSmall ? 'px-2.5 py-1.5 text-[10px]' : 'px-3 py-2 text-[11px]',
+          open && 'border-amber-400/60 ring-2 ring-amber-400/20',
           disabled && 'pointer-events-none opacity-50',
         )}
       >
         <span
           className="h-1.5 w-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: selected?.color ?? selectedProvider?.color ?? '#71717a' }}
+          style={{
+            backgroundColor: selected?.color ?? selectedProvider?.color ?? '#71717a',
+            boxShadow: `0 0 8px ${selected?.color ?? selectedProvider?.color ?? '#71717a'}`,
+          }}
         />
         <span className="truncate font-semibold" style={{ color: selected?.color }}>
           {selected?.label ?? value ?? 'Select model'}
         </span>
         {!isSmall && selected && selected.costPer1k > 0 && (
-          <span className="ml-auto shrink-0 text-text-dim">${selected.costPer1k}/1k</span>
+          <span className="ml-auto shrink-0 text-zinc-500">${selected.costPer1k}/1k</span>
         )}
-        <Chevron className={cn('shrink-0 text-text-dim', !isSmall && !(selected && selected.costPer1k > 0) && 'ml-auto', isSmall && 'ml-auto')} />
+        <Chevron className={cn('shrink-0 text-zinc-500', !isSmall && !(selected && selected.costPer1k > 0) && 'ml-auto', isSmall && 'ml-auto')} />
       </button>
 
       {open && (
         <div
           className={cn(
-            'absolute z-50 mt-1 w-full min-w-[240px] overflow-hidden rounded-md',
-            'border border-border-secondary bg-surface-2 shadow-lg shadow-black/40',
+            'absolute z-50 mt-1.5 w-full min-w-[260px] overflow-hidden rounded-xl',
+            'border border-white/[0.1] bg-[#07080d]/98 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl',
           )}
         >
-          <div className="border-b border-border-subtle p-1.5">
+          <div className="border-b border-white/[0.07] bg-[#050609] p-2">
             <input
               ref={inputRef}
               type="text"
@@ -299,16 +302,16 @@ export function ModelSelector({
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleKeyDown}
               className={cn(
-                'w-full rounded border border-border-subtle bg-surface-1 px-2 py-1',
-                'font-mono text-[10px] text-text-primary outline-none',
-                'placeholder:text-text-dim focus:border-border-hover',
+                'w-full rounded-lg border border-white/[0.08] bg-[#08090f] px-2.5 py-1.5',
+                'font-mono text-[11px] text-zinc-100 outline-none',
+                'placeholder:text-zinc-500 focus:border-amber-400/50',
               )}
             />
           </div>
 
           <div ref={listRef} role="listbox" className="max-h-64 overflow-y-auto py-1">
             {rows.length === 0 && (
-              <p className="px-2.5 py-3 font-mono text-[10px] text-text-dim">
+              <p className="px-3 py-3 font-mono text-[11px] text-zinc-500">
                 No model matches "{query}"
               </p>
             )}
@@ -322,7 +325,7 @@ export function ModelSelector({
               return (
                 <div key={`${row.heading ?? ''}:${model.id}`}>
                   {row.heading && (
-                    <p className="px-2.5 pt-2 pb-1 font-mono text-[9px] font-semibold tracking-wider text-text-dim uppercase">
+                    <p className="px-3 pt-2.5 pb-1 font-mono text-[9px] font-semibold tracking-[0.14em] text-zinc-500 uppercase">
                       {row.heading}
                     </p>
                   )}
@@ -336,8 +339,8 @@ export function ModelSelector({
                     onMouseEnter={() => !isModelDisabled && setActiveIndex(index)}
                     onClick={() => select(model)}
                     className={cn(
-                      'flex w-full items-center gap-2 px-2.5 py-1 text-left font-mono text-[10px]',
-                      isActive && !isModelDisabled && 'bg-surface-3',
+                      'flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left font-mono text-[11px] transition-colors',
+                      isActive && !isModelDisabled && 'bg-white/[0.07]',
                       isModelDisabled && 'cursor-not-allowed opacity-40',
                     )}
                   >
@@ -346,17 +349,17 @@ export function ModelSelector({
                       style={{ backgroundColor: model.color }}
                     />
                     <span
-                      className={cn('truncate', isSelected && 'font-semibold')}
+                      className={cn('truncate', isSelected ? 'font-semibold' : 'text-zinc-200')}
                       style={{ color: isSelected ? model.color : undefined }}
                     >
                       {model.label}
                     </span>
                     {model.legacy && (
-                      <span className="shrink-0 rounded border border-border-subtle px-1 text-[8px] text-text-dim">
+                      <span className="shrink-0 rounded-full border border-white/[0.1] px-1.5 text-[8.5px] text-zinc-500">
                         old
                       </span>
                     )}
-                    <span className="ml-auto flex shrink-0 items-center gap-1.5 text-text-dim">
+                    <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[10px] text-zinc-500">
                       {model.costPer1k > 0 && <span>${model.costPer1k}/1k</span>}
                       {isSelected && <Check style={{ color: model.color }} />}
                     </span>
@@ -371,8 +374,8 @@ export function ModelSelector({
               type="button"
               onClick={() => setShowLegacy((v) => !v)}
               className={cn(
-                'w-full border-t border-border-subtle px-2.5 py-1.5 text-left',
-                'font-mono text-[9px] text-text-dim hover:text-text-secondary',
+                'w-full cursor-pointer border-t border-white/[0.07] bg-[#050609] px-3 py-2 text-left',
+                'font-mono text-[10px] text-zinc-400 transition-colors hover:text-zinc-100',
               )}
             >
               {showLegacy ? 'Hide older versions' : 'Show older versions'}

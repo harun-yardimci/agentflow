@@ -147,140 +147,142 @@ export function PipelineIntegrationPanel({
   );
 
   return (
-    <Card className="mx-4 my-3 flex min-h-0 flex-1 border-border-secondary bg-surface-1/70">
-      <CardBody className="flex min-h-0 flex-1 flex-col space-y-4 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="font-mono text-caption font-semibold uppercase tracking-[0.1em] text-text-secondary">
-              Integration
-            </h3>
-            <p className="mt-1 text-caption text-text-dim">
-              Pipeline default:{' '}
-              <span className="font-mono text-text-secondary">
-                {getPipelineDefaultLabel(pipeline)}
-              </span>
+    <div className="reactor-void flex min-h-0 flex-1 flex-col p-5">
+      <Card className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 border-white/[0.08] bg-[#08090d]/95">
+        <CardBody className="flex min-h-0 flex-1 flex-col space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-mono text-caption font-semibold uppercase tracking-[0.14em] text-emerald-400">
+                Integration
+              </h3>
+              <p className="mt-1 text-caption text-zinc-400">
+                Pipeline default:{' '}
+                <span className="font-mono text-zinc-200">
+                  {getPipelineDefaultLabel(pipeline)}
+                </span>
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Badge size="sm" tone="neutral">
+                {counts.isolated} independent
+              </Badge>
+              <Badge size="sm" tone="warning">
+                {counts.followUp} follow-up
+              </Badge>
+              <Badge size="sm" tone="info">
+                {counts.integration} combine
+              </Badge>
+              <Badge size="sm" tone="neutral">
+                {counts.shared} shared
+              </Badge>
+              {counts.merged > 0 && (
+                <Badge size="sm" tone="success">
+                  {counts.merged} merged
+                </Badge>
+              )}
+              {counts.conflicts > 0 && (
+                <Badge size="sm" tone="error">
+                  {counts.conflicts} conflict
+                </Badge>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/[0.06] bg-[#040508] p-3">
+            <p className="font-mono text-caption text-zinc-300">
+              Use this view to understand where each task starts, which other
+              task outputs it depends on, and which code lines need a manual
+              decision.
+            </p>
+            <p className="mt-2 font-mono text-caption text-zinc-500">
+              <span className="text-zinc-300">Needs review</span> means the
+              agent finished its work. Open the task, inspect the diff, then
+              choose <span className="text-zinc-300">Finalize</span>,{' '}
+              <span className="text-zinc-300">Sync</span>, or{' '}
+              <span className="text-zinc-300">Archive workspace</span>.
             </p>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            <Badge size="sm" tone="neutral">
-              {counts.isolated} independent
-            </Badge>
-            <Badge size="sm" tone="warning">
-              {counts.followUp} follow-up
-            </Badge>
-            <Badge size="sm" tone="info">
-              {counts.integration} combine
-            </Badge>
-            <Badge size="sm" tone="neutral">
-              {counts.shared} shared
-            </Badge>
-            {counts.merged > 0 && (
-              <Badge size="sm" tone="success">
-                {counts.merged} merged
-              </Badge>
-            )}
-            {counts.conflicts > 0 && (
-              <Badge size="sm" tone="error">
-                {counts.conflicts} conflict
-              </Badge>
-            )}
-          </div>
-        </div>
 
-        <div className="rounded-md border border-border-secondary bg-surface-0/70 p-3">
-          <p className="font-mono text-caption text-text-secondary">
-            Use this view to understand where each task starts, which other
-            task outputs it depends on, and which code lines need a manual
-            decision.
-          </p>
-          <p className="mt-2 font-mono text-caption text-text-dim">
-            <span className="text-text-secondary">Needs review</span> means the
-            agent finished its work. Open the task, inspect the diff, then
-            choose <span className="text-text-secondary">Finalize</span>,{' '}
-            <span className="text-text-secondary">Sync</span>, or{' '}
-            <span className="text-text-secondary">Archive workspace</span>.
-          </p>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-x-auto rounded-md border border-border-secondary bg-surface-0">
-          <table className="min-w-full border-collapse">
-            <thead>
-              <tr className="border-b border-border-secondary text-left">
-                <th className="px-3 py-2 font-mono text-micro uppercase tracking-wide text-text-dim">
-                  Task
-                </th>
-                <th className="px-3 py-2 font-mono text-micro uppercase tracking-wide text-text-dim">
-                  Mode
-                </th>
-                <th className="px-3 py-2 font-mono text-micro uppercase tracking-wide text-text-dim">
-                  Starts from
-                </th>
-                <th className="px-3 py-2 font-mono text-micro uppercase tracking-wide text-text-dim">
-                  Needs output from
-                </th>
-                <th className="px-3 py-2 font-mono text-micro uppercase tracking-wide text-text-dim">
-                  State
-                </th>
-                <th className="px-3 py-2 font-mono text-micro uppercase tracking-wide text-text-dim">
-                  Action
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {tasks.map((task) => (
-                <tr
-                  className="border-b border-border-primary/70 last:border-b-0"
-                  key={task.id}
-                >
-                  <td className="px-3 py-2 text-caption text-text-secondary">
-                    {task.name}
-                  </td>
-                  <td className="px-3 py-2">
-                    <Badge size="sm" tone="neutral">
-                      {getWorkspaceMode(task)}
-                    </Badge>
-                  </td>
-                  <td className="px-3 py-2 font-mono text-caption text-text-dim">
-                    {getStartsFrom(task, pipeline, tasksById)}
-                  </td>
-                  <td className="px-3 py-2 font-mono text-caption text-text-dim">
-                    {task.dependsOn.length === 0
-                      ? '—'
-                      : task.dependsOn
-                          .map((depId) => getTaskLabel(depId, tasksById))
-                          .join(', ')}
-                    {task.sourceTaskId && (
-                      <div className="mt-1 text-micro text-text-muted">
-                        owner:{' '}
-                        {task.sourceTaskName
-                          ?? getTaskLabel(task.sourceTaskId, tasksById)}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-3 py-2">
-                    <Badge
-                      size="sm"
-                      tone={getStatusTone(task)}
-                    >
-                      {getStatusLabel(task)}
-                    </Badge>
-                  </td>
-                  <td className="px-3 py-2">
-                    <Button
-                      className="h-7 px-2 text-caption"
-                      onClick={() => onTaskSelect?.(task.id)}
-                      size="sm"
-                      variant="secondary"
-                    >
-                      Open task
-                    </Button>
-                  </td>
+          <div className="min-h-0 flex-1 overflow-x-auto rounded-xl border border-white/[0.07] bg-[#040508]">
+            <table className="min-w-full border-collapse">
+              <thead>
+                <tr className="border-b border-white/[0.07] text-left">
+                  <th className="px-3.5 py-2.5 font-mono text-micro uppercase tracking-wide text-zinc-500">
+                    Task
+                  </th>
+                  <th className="px-3.5 py-2.5 font-mono text-micro uppercase tracking-wide text-zinc-500">
+                    Mode
+                  </th>
+                  <th className="px-3.5 py-2.5 font-mono text-micro uppercase tracking-wide text-zinc-500">
+                    Starts from
+                  </th>
+                  <th className="px-3.5 py-2.5 font-mono text-micro uppercase tracking-wide text-zinc-500">
+                    Needs output from
+                  </th>
+                  <th className="px-3.5 py-2.5 font-mono text-micro uppercase tracking-wide text-zinc-500">
+                    State
+                  </th>
+                  <th className="px-3.5 py-2.5 font-mono text-micro uppercase tracking-wide text-zinc-500">
+                    Action
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </CardBody>
-    </Card>
+              </thead>
+              <tbody>
+                {tasks.map((task) => (
+                  <tr
+                    className="border-b border-white/[0.05] transition-colors hover:bg-white/[0.02] last:border-b-0"
+                    key={task.id}
+                  >
+                    <td className="px-3.5 py-2.5 text-caption font-medium text-zinc-200">
+                      {task.name}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      <Badge size="sm" tone="neutral">
+                        {getWorkspaceMode(task)}
+                      </Badge>
+                    </td>
+                    <td className="px-3.5 py-2.5 font-mono text-caption text-zinc-400">
+                      {getStartsFrom(task, pipeline, tasksById)}
+                    </td>
+                    <td className="px-3.5 py-2.5 font-mono text-caption text-zinc-400">
+                      {task.dependsOn.length === 0
+                        ? '—'
+                        : task.dependsOn
+                            .map((depId) => getTaskLabel(depId, tasksById))
+                            .join(', ')}
+                      {task.sourceTaskId && (
+                        <div className="mt-1 text-micro text-zinc-500">
+                          owner:{' '}
+                          {task.sourceTaskName
+                            ?? getTaskLabel(task.sourceTaskId, tasksById)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      <Badge
+                        size="sm"
+                        tone={getStatusTone(task)}
+                      >
+                        {getStatusLabel(task)}
+                      </Badge>
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      <Button
+                        className="h-7 px-2.5 text-caption"
+                        onClick={() => onTaskSelect?.(task.id)}
+                        size="sm"
+                        variant="secondary"
+                      >
+                        Open task
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardBody>
+      </Card>
+    </div>
   );
 }

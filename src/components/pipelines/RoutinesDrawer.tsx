@@ -3,7 +3,8 @@ import type { Agent, ApprovalMode, ModelKey, Routine, ScheduleKind, TaskPriority
 import { APPROVAL_MODES, PRIORITIES } from '@/constants';
 import * as api from '@/lib/api';
 import { ModelSelector } from '@/components/atoms/ModelSelector';
-import { Badge, Button, Drawer, Input, Select, Textarea } from '@/components/ui';
+import { CardEdgeRail, StreamKineticGlyph } from '@/components/factory/StreamKineticGlyph';
+import { Badge, Button, Input, Modal, Select, Textarea } from '@/components/ui';
 
 interface RoutinesDrawerProps {
   pipelineId: string;
@@ -121,6 +122,9 @@ export function RoutinesDrawer({ pipelineId, agents, enabledAgentIds, onClose }:
 
     setSaving(true);
     setError(null);
+    const existingRoutine = editingId && editingId !== '__new__'
+      ? routines.find((r) => r.id === editingId)
+      : undefined;
     const payload = {
       name,
       agentId: form.agentId,
@@ -130,9 +134,9 @@ export function RoutinesDrawer({ pipelineId, agents, enabledAgentIds, onClose }:
       scheduleKind: form.scheduleKind,
       scheduleTime: form.scheduleTime,
       scheduleWeekday: form.scheduleWeekday,
-      useWorktree: true,
-      branch: null,
-      timeoutMs: null,
+      useWorktree: existingRoutine ? existingRoutine.useWorktree : true,
+      branch: existingRoutine ? existingRoutine.branch : null,
+      timeoutMs: existingRoutine ? existingRoutine.timeoutMs : null,
       priority: form.priority,
       enabled: form.enabled,
     };
@@ -183,37 +187,40 @@ export function RoutinesDrawer({ pipelineId, agents, enabledAgentIds, onClose }:
   const isEditing = editingId !== null;
 
   return (
-    <Drawer
-      description={`Pipeline ID: ${pipelineId}`}
+    <Modal
+      accentRgb={[245, 158, 11]}
+      className="max-w-[720px]"
+      description={`Factory ID: ${pipelineId}`}
+      eyebrow="Scheduled Automation"
       onOpenChange={(open) => { if (!open) onClose(); }}
       open
       title="Routines"
-      widthClassName="w-[560px] max-w-[96vw]"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <Button onClick={onClose} variant="ghost">Close</Button>
+          <Button onClick={onClose} size="sm" variant="ghost">Close</Button>
           {!isEditing && (
-            <Button onClick={startCreate} variant="primary">+ New Routine</Button>
+            <Button onClick={startCreate} size="sm" variant="primary">+ New Routine</Button>
           )}
         </div>
       }
     >
       <div className="space-y-4">
-        <p className="font-mono text-caption text-text-dim">
+        <p className="font-mono text-[11px] leading-relaxed text-zinc-400">
           Routines spawn a fresh task into this pipeline on a recurring schedule
           (server local time). Manual-approval routines wait for approval each run.
         </p>
 
         {error && (
-          <div className="rounded-md border border-accent-red/40 bg-accent-red-bg px-3 py-2 text-xs text-accent-red">
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
             {error}
           </div>
         )}
 
         {/* Editor form */}
         {isEditing && (
-          <section className="space-y-3 rounded-md border border-border-secondary bg-surface-1 p-3">
-            <h3 className="font-mono text-caption font-semibold uppercase tracking-[0.1em] text-text-secondary">
+          <section className="relative space-y-3 overflow-hidden rounded-xl border border-white/[0.08] bg-[#08090e] py-4 pr-4 pl-5">
+            <CardEdgeRail rgb={[245, 158, 11]} steady />
+            <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-300">
               {editingId === '__new__' ? 'New Routine' : 'Edit Routine'}
             </h3>
 
@@ -355,47 +362,70 @@ export function RoutinesDrawer({ pipelineId, agents, enabledAgentIds, onClose }:
 
         {/* Routine list */}
         {!isEditing && (
-          <section className="space-y-2">
+          <section className="space-y-2.5">
             {loading ? (
-              <p className="font-mono text-caption text-text-dim">Loading…</p>
+              <p className="font-mono text-caption text-zinc-500">Loading…</p>
             ) : routines.length === 0 ? (
-              <div className="rounded-md border border-dashed border-border-secondary bg-surface-0/45 px-3 py-6 text-center">
-                <p className="font-mono text-[11px] uppercase tracking-wide text-text-dim">No routines yet</p>
-                <p className="mt-1 text-xs text-text-secondary">
-                  Create a routine to run a task on a recurring schedule.
+              <div className="rounded-xl border border-dashed border-white/[0.09] bg-[#06070b] px-4 py-8 text-center">
+                <p className="font-display text-sm font-semibold text-white">No routines yet</p>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Create a routine to run an autonomous task on a recurring schedule.
                 </p>
               </div>
             ) : (
               routines.map((r) => (
-                <div key={r.id} className="rounded-md border border-border-secondary bg-surface-1 p-3">
-                  <div className="flex items-start gap-2">
+                <div
+                  key={r.id}
+                  className="reactor-card relative overflow-hidden rounded-xl py-3.5 pr-4 pl-5"
+                  style={{
+                    borderColor: r.enabled
+                      ? 'rgba(16, 185, 129, 0.28)'
+                      : 'rgba(255, 255, 255, 0.08)',
+                  }}
+                >
+                  <CardEdgeRail energized={r.enabled} rgb={r.enabled ? [16, 185, 129] : [113, 113, 122]} steady={!r.enabled} />
+                  <div className="flex items-start gap-3">
+                    <div
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
+                      style={{
+                        backgroundColor: r.enabled ? 'rgba(16, 185, 129, 0.1)' : 'rgba(113, 113, 122, 0.08)',
+                        borderColor: r.enabled ? 'rgba(16, 185, 129, 0.3)' : 'rgba(255, 255, 255, 0.1)',
+                      }}
+                    >
+                      <StreamKineticGlyph
+                        animated={r.enabled}
+                        color={r.enabled ? '#6ee7b7' : '#a1a1aa'}
+                        energized={r.enabled}
+                        kind="cli"
+                      />
+                    </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="truncate text-xs font-semibold text-text-primary">{r.name}</span>
+                        <span className="font-display truncate text-xs font-semibold text-white">{r.name}</span>
                         <Badge size="sm" tone={r.enabled ? 'success' : 'neutral'}>
-                          {r.enabled ? 'On' : 'Off'}
+                          {r.enabled ? 'Active' : 'Paused'}
                         </Badge>
                       </div>
-                      <p className="mt-1 font-mono text-micro text-text-dim">{scheduleSummary(r)}</p>
-                      <p className="mt-0.5 font-mono text-micro text-text-dim">
+                      <p className="mt-1 font-mono text-[10.5px] text-zinc-300">{scheduleSummary(r)}</p>
+                      <p className="mt-0.5 font-mono text-[10px] text-zinc-500">
                         Next: {r.enabled ? formatNextRun(r.nextTriggerAt, r.serverTimeZone) : 'paused'}
                         {r.lastTriggeredAt && ` · Last: ${formatNextRun(r.lastTriggeredAt, r.serverTimeZone)}`}
                       </p>
                     </div>
                   </div>
-                  <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+                  <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5 border-t border-white/[0.06] pt-2.5">
                     {r.enabled && (
-                      <Button className="h-6 px-2 text-micro" onClick={() => handleRunNow(r)} size="sm" variant="secondary">
+                      <Button className="h-7 px-2.5 text-[10px]" onClick={() => handleRunNow(r)} size="sm" variant="secondary">
                         Run now
                       </Button>
                     )}
-                    <Button className="h-6 px-2 text-micro" onClick={() => handleToggle(r)} size="sm" variant="ghost">
+                    <Button className="h-7 px-2.5 text-[10px]" onClick={() => handleToggle(r)} size="sm" variant="ghost">
                       {r.enabled ? 'Disable' : 'Enable'}
                     </Button>
-                    <Button className="h-6 px-2 text-micro" onClick={() => startEdit(r)} size="sm" variant="ghost">
+                    <Button className="h-7 px-2.5 text-[10px]" onClick={() => startEdit(r)} size="sm" variant="ghost">
                       Edit
                     </Button>
-                    <Button className="h-6 px-2 text-micro" onClick={() => handleDelete(r)} size="sm" variant="danger">
+                    <Button className="h-7 px-2.5 text-[10px]" onClick={() => handleDelete(r)} size="sm" variant="danger">
                       Delete
                     </Button>
                   </div>
@@ -405,6 +435,6 @@ export function RoutinesDrawer({ pipelineId, agents, enabledAgentIds, onClose }:
           </section>
         )}
       </div>
-    </Drawer>
+    </Modal>
   );
 }

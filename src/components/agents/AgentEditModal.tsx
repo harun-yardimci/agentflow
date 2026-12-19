@@ -9,10 +9,12 @@ import {
 } from '@/components/ui';
 import { CrewAvatar } from '@/components/atoms/CrewAvatar';
 import { ModelSelector } from '@/components/atoms/ModelSelector';
+import { StreamKineticGlyph, inferKineticKind } from '@/components/factory/StreamKineticGlyph';
 import { cn } from '@/lib/utils';
 
 interface AgentDraft {
   defaultModel: ModelKey;
+  escalationModel: ModelKey | null;
   icon: string;
   title: string;
   avatarSeed: string;
@@ -37,6 +39,7 @@ export function AgentEditModal({
 }: AgentEditModalProps): JSX.Element {
   const [draft, setDraft] = useState<AgentDraft>({
     defaultModel: agent.defaultModel,
+    escalationModel: agent.escalationModel ?? null,
     icon: agent.icon,
     title: agent.title,
     avatarSeed: agent.avatarSeed,
@@ -47,6 +50,7 @@ export function AgentEditModal({
   useEffect(() => {
     setDraft({
       defaultModel: agent.defaultModel,
+      escalationModel: agent.escalationModel ?? null,
       icon: agent.icon,
       title: agent.title,
       avatarSeed: agent.avatarSeed,
@@ -61,19 +65,30 @@ export function AgentEditModal({
     agent.title !== draft.title ||
     agent.avatarSeed !== draft.avatarSeed ||
     agent.defaultModel !== draft.defaultModel ||
+    (agent.escalationModel ?? null) !== (draft.escalationModel ?? null) ||
     agent.prompt !== draft.prompt;
+
+  const kineticKind = inferKineticKind({
+    name: `${draft.name} ${draft.title}`,
+    agentId: agent.id,
+  });
 
   return (
     <Modal
-      className="max-w-[680px]"
+      accentRgb={[245, 158, 11]}
+      className="max-w-[700px]"
+      eyebrow="Autonomous Workforce // Crew Config"
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
       open
       title={
         <span className="inline-flex items-center gap-2.5">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-amber-400/30 bg-amber-500/10">
+            <StreamKineticGlyph color="#fcd34d" kind={kineticKind} />
+          </span>
           <CrewAvatar seed={draft.avatarSeed || draft.name} size="sm" />
-          Edit Crew Member
+          <span>{draft.name || 'Edit Crew Member'}</span>
         </span>
       }
       footer={
@@ -99,28 +114,28 @@ export function AgentEditModal({
     >
       <div className="space-y-5">
         {/* ── Avatar Preview + Picker ── */}
-        <div>
-          <p className="mb-2 font-mono text-[10px] uppercase tracking-wide text-text-muted">
-            Avatar
+        <div className="rounded-xl border border-white/[0.08] bg-[#08090e] p-4">
+          <p className="mb-2.5 font-mono text-[10px] tracking-[0.14em] text-zinc-500 uppercase">
+            Crew Signature
           </p>
           <div className="flex items-start gap-4">
             <div className="flex flex-col items-center gap-1.5">
               <CrewAvatar
-                className="ring-2 ring-border-secondary"
+                className="ring-2 ring-white/[0.12]"
                 seed={draft.avatarSeed || draft.name}
                 size="lg"
               />
-              <span className="font-mono text-[9px] text-text-dim">preview</span>
+              <span className="font-mono text-[9px] text-zinc-500">preview</span>
             </div>
             <div className="flex-1">
               <div className="flex flex-wrap gap-1.5">
                 {AVATAR_SEED_PRESETS.map((seed) => (
                   <button
                     className={cn(
-                      'rounded-lg border p-1 transition-colors',
+                      'cursor-pointer rounded-lg border p-1 transition-all',
                       draft.avatarSeed === seed
-                        ? 'border-accent-orange bg-accent-orange-bg'
-                        : 'border-border-secondary bg-surface-2 hover:border-border-hover',
+                        ? 'border-amber-400/70 bg-amber-500/15 shadow-[0_0_12px_rgba(245,158,11,0.18)]'
+                        : 'border-white/[0.08] bg-[#050609] hover:border-white/[0.22]',
                     )}
                     key={seed}
                     onClick={() => setDraft((prev) => ({ ...prev, avatarSeed: seed }))}
@@ -139,7 +154,7 @@ export function AgentEditModal({
         <div className="grid gap-4 md:grid-cols-2">
           <div>
             <label
-              className="mb-1 block font-mono text-[10px] uppercase tracking-wide text-text-muted"
+              className="mb-1.5 block font-mono text-[10px] tracking-[0.14em] text-zinc-400 uppercase"
               htmlFor="modal-agent-name"
             >
               Crew Name
@@ -153,7 +168,7 @@ export function AgentEditModal({
           </div>
           <div>
             <label
-              className="mb-1 block font-mono text-[10px] uppercase tracking-wide text-text-muted"
+              className="mb-1.5 block font-mono text-[10px] tracking-[0.14em] text-zinc-400 uppercase"
               htmlFor="modal-agent-title"
             >
               Title
@@ -167,21 +182,44 @@ export function AgentEditModal({
           </div>
         </div>
 
-        {/* ── Default Model ── */}
-        <div>
-          <p className="mb-2 font-mono text-[10px] uppercase tracking-wide text-text-muted">
-            Default Model
-          </p>
-          <ModelSelector
-            onChange={(model) => setDraft((prev) => ({ ...prev, defaultModel: model }))}
-            value={draft.defaultModel}
-          />
+        {/* ── Default Model + Escalation Model (Self-Healer) ── */}
+        <div className="grid gap-4 md:grid-cols-2">
+          <div>
+            <p className="mb-1.5 font-mono text-[10px] tracking-[0.14em] text-zinc-400 uppercase">
+              Default Model
+            </p>
+            <ModelSelector
+              onChange={(model) => setDraft((prev) => ({ ...prev, defaultModel: model }))}
+              value={draft.defaultModel}
+            />
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <p className="font-mono text-[10px] tracking-[0.14em] text-zinc-400 uppercase">
+                Escalation Model (Self-Heal)
+              </p>
+              {draft.escalationModel && (
+                <button
+                  className="cursor-pointer font-mono text-[9.5px] text-zinc-500 transition hover:text-rose-300"
+                  onClick={() => setDraft((prev) => ({ ...prev, escalationModel: null }))}
+                  type="button"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <ModelSelector
+              onChange={(model) => setDraft((prev) => ({ ...prev, escalationModel: model }))}
+              value={draft.escalationModel ?? ''}
+            />
+          </div>
         </div>
 
         {/* ── Job Description (System Prompt) ── */}
         <div>
           <label
-            className="mb-1 block font-mono text-[10px] uppercase tracking-wide text-text-muted"
+            className="mb-1.5 block font-mono text-[10px] tracking-[0.14em] text-zinc-400 uppercase"
             htmlFor="modal-agent-prompt"
           >
             Job Description (System Prompt)
@@ -194,17 +232,12 @@ export function AgentEditModal({
             size="md"
             value={draft.prompt}
           />
-          <div className="mt-1 flex items-center justify-end">
-            <span className="font-mono text-[10px] text-text-muted">
-              {draft.prompt.length.toLocaleString()} chars
+          <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-zinc-500">
+            <span>
+              ID: <span className="text-zinc-300">{agent.id}</span>
             </span>
+            <span>{draft.prompt.length.toLocaleString()} chars</span>
           </div>
-        </div>
-
-        <div className="rounded-md border border-border-secondary bg-surface-1 p-3">
-          <p className="font-mono text-[10px] text-text-dim">
-            ID: <span className="text-text-secondary">{agent.id}</span>
-          </p>
         </div>
       </div>
     </Modal>

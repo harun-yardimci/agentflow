@@ -31,6 +31,6 @@ describe('TopBar', () => {
 
     expect(html).toContain('aria-current="page"');
     expect(html).toContain('3 pending');
-    expect(html).toContain('Pipelines');
+    expect(html).toContain('Factories');
   });
 });

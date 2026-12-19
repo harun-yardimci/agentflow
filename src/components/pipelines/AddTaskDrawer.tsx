@@ -20,7 +20,6 @@ import { ModelSelector } from '@/components/atoms/ModelSelector';
 import {
   Badge,
   Button,
-  Drawer,
   Input,
   Modal,
   Select,
@@ -32,6 +31,7 @@ import {
 } from '@/components/ui';
 import { ExecutionPlanView } from './ExecutionPlanView';
 import { PlannerAttachments } from './PlannerAttachments';
+import { CardEdgeRail } from '@/components/factory/StreamKineticGlyph';
 
 interface AddTaskDrawerProps {
   agents: Agent[];
@@ -108,17 +108,18 @@ function PlanTaskCard({
   const modelConf = getModel(task.model);
 
   return (
-    <div className="rounded-md border border-border-secondary bg-surface-1">
+    <div className="relative overflow-hidden rounded-xl border border-white/[0.08] bg-[#08090e] pl-1">
+      <CardEdgeRail rgb={[245, 158, 11]} steady />
       {/* Compact header — always visible */}
       <button
-        className="flex w-full items-center gap-2 px-3 py-2 text-left"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-white/[0.02]"
         onClick={() => setExpanded((prev) => !prev)}
         type="button"
       >
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-orange/20 font-mono text-micro font-bold text-accent-orange">
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-amber-400/35 bg-amber-500/15 font-mono text-micro font-bold text-amber-300">
           {index + 1}
         </span>
-        <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-100">
           {task.name}
         </span>
         <Badge size="sm" tone="neutral">S{task.stage + 1}</Badge>
@@ -131,12 +132,12 @@ function PlanTaskCard({
           </span>
         )}
         <Badge size="sm" tone="neutral">{agent?.name ?? '?'}</Badge>
-        <span className="text-micro text-text-dim">{expanded ? '−' : '+'}</span>
+        <span className="font-mono text-micro text-zinc-500">{expanded ? '-' : '+'}</span>
       </button>
 
       {/* Expanded edit panel */}
       {expanded && (
-        <div className="space-y-2 border-t border-border-primary px-3 py-2.5">
+        <div className="space-y-2.5 border-t border-white/[0.07] bg-[#06070b] px-3 py-3">
           {/* Name */}
           <Input
             aria-label="Task name"
@@ -640,21 +641,23 @@ export function AddTaskDrawer({
   };
 
   return (
-    <Drawer
-      description={`Pipeline ID: ${pipelineId}`}
+    <Modal
+      accentRgb={[56, 189, 248]}
+      className="max-w-[780px]"
+      description={`Factory ID: ${pipelineId}`}
+      eyebrow="Factory Stream Builder"
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
       open
       title="Add Task"
-      widthClassName="w-[640px] max-w-[96vw]"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <Button onClick={onClose} variant="ghost">
+          <Button onClick={onClose} size="sm" variant="ghost">
             Cancel
           </Button>
           {activeTab === 'manual' && (
-            <Button disabled={isPending} onClick={handleManualSubmit} variant="primary">
+            <Button disabled={isPending} onClick={handleManualSubmit} size="sm" variant="primary">
               {isPending ? 'Adding...' : 'Add Task'}
             </Button>
           )}
@@ -693,16 +696,16 @@ export function AddTaskDrawer({
                 value={manualName}
               />
 
-              <div className="overflow-hidden rounded-md border border-border-secondary focus-within:border-accent-orange/60">
+              <div className="overflow-hidden rounded-xl border border-white/[0.1] bg-[#050609] focus-within:border-amber-400/60">
                 <Textarea
                   aria-label="Task input"
-                  className="rounded-none border-0 focus:ring-0"
+                  className="rounded-none border-0 bg-transparent focus:ring-0"
                   onChange={(event) => setManualInput(event.target.value)}
                   placeholder="What should this task do?"
                   rows={6}
                   value={manualInput}
                 />
-                <div className="flex min-h-[32px] flex-wrap items-center gap-1.5 border-t border-border-secondary bg-surface-1 px-2 py-1">
+                <div className="flex min-h-[34px] flex-wrap items-center gap-1.5 border-t border-white/[0.07] bg-[#08090e] px-2.5 py-1.5">
                   <FileDropZone
                     compact
                     onFiles={(files) => setStagedFiles((prev) => [...prev, ...files])}
@@ -857,17 +860,19 @@ export function AddTaskDrawer({
 
             {/* Dependencies — collapsible */}
             {tasks.length > 0 && (
-              <details className="group rounded-md border border-border-secondary">
-                <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 font-mono text-caption font-semibold uppercase tracking-[0.1em] text-text-secondary select-none">
-                  <span className="text-micro text-text-dim transition-transform group-open:rotate-90">&#9654;</span>
+              <details className="group rounded-xl border border-white/[0.08] bg-[#08090e]">
+                <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-2.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-300 select-none">
+                  <svg aria-hidden="true" className="h-3 w-3 text-zinc-500 transition-transform group-open:rotate-90" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 12 12">
+                    <path d="M4 2.5L8 6l-4 3.5" />
+                  </svg>
                   Dependencies
                   {manualDependsOn.length > 0 && (
-                    <span className="rounded-full bg-accent-orange/20 px-1.5 py-0.5 font-mono text-micro font-bold text-accent-orange">
+                    <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-amber-300">
                       {manualDependsOn.length}
                     </span>
                   )}
                 </summary>
-                <div className="max-h-[200px] space-y-2 overflow-y-auto border-t border-border-secondary px-3 py-2">
+                <div className="max-h-[200px] space-y-2 overflow-y-auto border-t border-white/[0.07] px-3.5 py-2.5">
                   {tasks.map((t) => {
                     const selected = manualDependsOn.includes(t.id);
                     return (
@@ -895,42 +900,45 @@ export function AddTaskDrawer({
                         </label>
                         {selected && (
                           <div className="ml-6 flex flex-wrap items-center gap-2">
-                            <select
-                              aria-label={`Condition for ${t.name}`}
-                              className="h-7 rounded border border-border-default bg-surface-2 px-2 text-caption text-text-base"
-                              onChange={(e) => {
-                                const v = e.target.value;
-                                if (v === 'none') {
-                                  setManualDepConditions((c) => {
-                                    const next = { ...c };
-                                    delete next[t.id];
-                                    return next;
-                                  });
-                                } else if (v === 'status') {
-                                  setManualDepConditions((c) => ({
-                                    ...c,
-                                    [t.id]: { type: 'status', value: 'completed' },
-                                  }));
-                                } else {
-                                  setManualDepConditions((c) => ({
-                                    ...c,
-                                    [t.id]: { type: v as DependencyCondition['type'], value: '' },
-                                  }));
-                                }
-                              }}
-                              value={manualDepConditions[t.id]?.type ?? 'none'}
-                            >
-                              <option value="none">No condition</option>
-                              <option value="contains">Output contains</option>
-                              <option value="not_contains">Output doesn't contain</option>
-                              <option value="regex">Output matches regex</option>
-                              <option value="status">Only if succeeded</option>
-                            </select>
+                            <div className="w-44">
+                              <Select
+                                aria-label={`Condition for ${t.name}`}
+                                className="h-7 py-1 text-caption"
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  if (v === 'none') {
+                                    setManualDepConditions((c) => {
+                                      const next = { ...c };
+                                      delete next[t.id];
+                                      return next;
+                                    });
+                                  } else if (v === 'status') {
+                                    setManualDepConditions((c) => ({
+                                      ...c,
+                                      [t.id]: { type: 'status', value: 'completed' },
+                                    }));
+                                  } else {
+                                    setManualDepConditions((c) => ({
+                                      ...c,
+                                      [t.id]: { type: v as DependencyCondition['type'], value: '' },
+                                    }));
+                                  }
+                                }}
+                                size="sm"
+                                value={manualDepConditions[t.id]?.type ?? 'none'}
+                              >
+                                <option value="none">No condition</option>
+                                <option value="contains">Output contains</option>
+                                <option value="not_contains">Output doesn't contain</option>
+                                <option value="regex">Output matches regex</option>
+                                <option value="status">Only if succeeded</option>
+                              </Select>
+                            </div>
                             {manualDepConditions[t.id] &&
                               manualDepConditions[t.id]!.type !== 'status' && (
                               <input
                                 aria-label={`Condition value for ${t.name}`}
-                                className="h-7 flex-1 rounded border border-border-default bg-surface-2 px-2 text-caption text-text-base"
+                                className="h-7 flex-1 rounded-lg border border-white/[0.1] bg-[#050609] px-2.5 font-mono text-caption text-text-primary outline-none focus:border-amber-400/50"
                                 onChange={(e) => {
                                   setManualDepConditions((c) => ({
                                     ...c,
@@ -976,7 +984,7 @@ export function AddTaskDrawer({
               }}
               onChange={(event) => setPlannerDescription(event.target.value)}
               placeholder="Describe what should be split into multiple tasks..."
-              rows={10}
+              rows={6}
               value={plannerDescription}
             />
 
@@ -995,10 +1003,10 @@ export function AddTaskDrawer({
                 return (
                   <button
                     aria-pressed={selected}
-                    className={`rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
+                    className={`cursor-pointer rounded-xl border px-3 py-2 text-left font-mono text-xs transition-all ${
                       selected
-                        ? 'border-accent-orange/45 bg-accent-orange-bg text-accent-orange'
-                        : 'border-border-secondary bg-surface-1 text-text-secondary hover:border-border-hover'
+                        ? 'border-amber-400/55 bg-amber-500/12 text-amber-200'
+                        : 'border-white/[0.08] bg-[#08090e] text-zinc-400 hover:border-white/[0.2] hover:text-zinc-200'
                     }`}
                     disabled={plannerLoading}
                     key={agent.id}
@@ -1042,15 +1050,15 @@ export function AddTaskDrawer({
 
             {/* Live stream output */}
             {(plannerLoading || plannerStream) && !plannerPlan && (
-              <div className="rounded-md border border-border-secondary bg-surface-1 p-3">
-                <p className="mb-2 font-mono text-micro text-text-dim uppercase">
+              <div className="rounded-xl border border-white/[0.08] bg-[#08090e] p-3.5">
+                <p className="mb-2 font-mono text-[10px] tracking-[0.14em] text-sky-300 uppercase">
                   {plannerLoading ? 'Generating execution plan...' : 'Stream output'}
                 </p>
-                <div className="max-h-[200px] overflow-auto rounded bg-surface-0 p-2">
-                  <pre className="whitespace-pre-wrap break-words font-mono text-caption leading-5 text-text-secondary">
+                <div className="max-h-[200px] overflow-auto rounded-lg border border-white/[0.06] bg-[#040508] p-3">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-caption leading-5 text-zinc-300">
                     {plannerStream || 'Waiting for response...'}
                     {plannerLoading && (
-                      <span className="ml-1 inline-block animate-pulse text-accent-blue">_</span>
+                      <span className="ml-1 inline-block animate-pulse text-sky-400">_</span>
                     )}
                   </pre>
                   <div ref={streamEndRef} />
@@ -1061,18 +1069,19 @@ export function AddTaskDrawer({
             {plannerPlan && (
               <>
                 {/* Plan summary */}
-                <div className="rounded-md border border-border-secondary bg-surface-1 p-3">
-                  <p className="font-mono text-micro text-text-dim uppercase">Plan Summary</p>
-                  <p className="mt-1 text-xs text-text-secondary">{plannerPlan.summary}</p>
+                <div className="relative overflow-hidden rounded-xl border border-white/[0.08] bg-[#08090e] py-3.5 pr-4 pl-5">
+                  <CardEdgeRail rgb={[56, 189, 248]} steady />
+                  <p className="font-mono text-[10px] tracking-[0.14em] text-sky-300 uppercase">Plan Summary</p>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-200">{plannerPlan.summary}</p>
                   {plannerPlan.reasoning && (
-                    <p className="mt-2 text-caption text-text-dim">{plannerPlan.reasoning}</p>
+                    <p className="mt-2 text-caption text-zinc-400">{plannerPlan.reasoning}</p>
                   )}
                   {plannedContextAttachments.length > 0 && (
-                    <div className="mt-3 border-t border-border-primary pt-3">
-                      <p className="font-mono text-micro uppercase text-text-dim">
+                    <div className="mt-3 border-t border-white/[0.07] pt-3">
+                      <p className="font-mono text-micro uppercase text-zinc-500">
                         Planner Context
                       </p>
-                      <p className="mt-1 text-micro text-text-dim">
+                      <p className="mt-1 text-micro text-zinc-500">
                         These files were included with the breakdown request.
                       </p>
                       <AttachmentList
@@ -1183,7 +1192,9 @@ export function AddTaskDrawer({
                 </div>
 
                 <Modal
-                  className="max-w-[90vw] sm:max-w-[800px]"
+                  accentRgb={[56, 189, 248]}
+                  className="max-w-[92vw] sm:max-w-[840px]"
+                  eyebrow="DAG Synthesis Preview"
                   onOpenChange={setShowPlanModal}
                   open={showPlanModal}
                   title="Execution Plan"
@@ -1202,6 +1213,6 @@ export function AddTaskDrawer({
           </div>
         </TabsContent>
       </Tabs>
-    </Drawer>
+    </Modal>
   );
 }

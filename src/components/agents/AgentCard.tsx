@@ -3,6 +3,11 @@ import type { Agent, ModelKey } from '@/types';
 import { useModels } from '@/context/ModelContext';
 import { Badge, Button, Card, CardBody, StatusDot } from '@/components/ui';
 import { CrewAvatar } from '@/components/atoms/CrewAvatar';
+import {
+  CardEdgeRail,
+  StreamKineticGlyph,
+  inferKineticKind,
+} from '@/components/factory/StreamKineticGlyph';
 import { cn } from '@/lib/utils';
 
 export interface AgentMetrics {
@@ -22,9 +27,10 @@ interface AgentCardProps {
 }
 
 function modelTone(model: ModelKey): 'accent' | 'info' | 'success' | 'violet' {
-  if (model === 'claude') return 'accent';
-  if (model === 'gemini') return 'info';
-  if (model === 'antigravity' || model.startsWith('antigravity')) return 'violet';
+  const provider = model.split(':')[0];
+  if (provider === 'claude') return 'accent';
+  if (provider === 'gemini') return 'info';
+  if (provider === 'antigravity') return 'violet';
   return 'success';
 }
 
@@ -47,26 +53,59 @@ export function AgentCard({
   const { getModel } = useModels();
   const currentModel = getModel(agent.defaultModel);
   const avatarSeed = agent.avatarSeed || agent.name;
+  const kineticKind = inferKineticKind({
+    name: `${agent.name} ${agent.title ?? ''}`,
+    agentId: agent.id,
+  });
+  const isEnergized = metrics.activeTaskCount > 0;
+  const accentRgb: [number, number, number] = isEnergized
+    ? [16, 185, 129]
+    : kineticKind === 'qa'
+      ? [244, 63, 94]
+      : kineticKind === 'frontend'
+        ? [56, 189, 248]
+        : kineticKind === 'backend'
+          ? [16, 185, 129]
+          : [245, 158, 11];
+  const accentHex = isEnergized
+    ? '#6ee7b7'
+    : kineticKind === 'qa'
+      ? '#fda4af'
+      : kineticKind === 'frontend'
+        ? '#7dd3fc'
+        : kineticKind === 'backend'
+          ? '#6ee7b7'
+          : '#fcd34d';
 
   if (layout === 'row') {
     return (
       <div
         className={cn(
-          'grid grid-cols-[minmax(0,2fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1fr)_auto] '
-            + 'items-center gap-3 border-b border-border-subtle px-4 py-3 text-[11px] '
-            + 'transition-colors hover:bg-surface-2/60',
-          isSelected && 'bg-surface-2',
+          'relative grid grid-cols-[minmax(0,2fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1fr)_auto] '
+            + 'items-center gap-3 overflow-hidden border-b border-white/[0.05] py-3 pr-4 pl-5 text-[11px] '
+            + 'transition-colors hover:bg-white/[0.025]',
+          isSelected && 'bg-white/[0.04]',
         )}
       >
+        <CardEdgeRail energized={isEnergized} rgb={accentRgb} steady={!isEnergized} />
         <button
-          className="flex min-w-0 items-center gap-2.5 text-left"
+          className="flex min-w-0 items-center gap-3 text-left"
           onClick={() => onEdit(agent.id)}
           type="button"
         >
+          <div
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
+            style={{
+              backgroundColor: `rgba(${accentRgb.join(',')}, 0.1)`,
+              borderColor: `rgba(${accentRgb.join(',')}, 0.25)`,
+            }}
+          >
+            <StreamKineticGlyph color={accentHex} energized={isEnergized} kind={kineticKind} />
+          </div>
           <CrewAvatar seed={avatarSeed} size="sm" />
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-text-primary">{agent.name}</p>
-            <p className="truncate font-mono text-[10px] text-text-muted">
+            <p className="truncate text-sm font-semibold text-zinc-100">{agent.name}</p>
+            <p className="truncate font-mono text-[10px] text-zinc-500">
               {agent.title || agent.id}
             </p>
           </div>
@@ -96,14 +135,15 @@ export function AgentCard({
             <Button
               className="h-6 px-2 text-[10px]"
               onClick={() => {
+                const provider = agent.defaultModel.split(':')[0];
                 const nextModel: ModelKey =
-                  agent.defaultModel === 'claude'
-                    ? 'gemini'
-                    : agent.defaultModel === 'gemini'
-                      ? 'codex'
-                      : agent.defaultModel === 'codex'
-                        ? 'antigravity'
-                        : 'claude';
+                  provider === 'claude'
+                    ? 'gemini:4-neon'
+                    : provider === 'gemini'
+                      ? 'codex:gpt-6.2-sol'
+                      : provider === 'codex'
+                        ? 'antigravity:gemini-4-neon'
+                        : 'claude:sonnet';
                 onQuickAssign(agent.id, nextModel);
               }}
               size="sm"
@@ -126,17 +166,26 @@ export function AgentCard({
   }
 
   return (
-    <Card className={cn(isSelected && 'border-accent-orange/40')} variant="interactive">
+    <Card className={cn('relative overflow-hidden pl-1.5', isSelected && 'border-amber-400/50')} variant="interactive">
+      <CardEdgeRail energized={isEnergized} rgb={accentRgb} />
       <CardBody className="space-y-3">
         <button
           className="flex w-full items-start gap-3 text-left"
           onClick={() => onEdit(agent.id)}
           type="button"
         >
-          <CrewAvatar seed={avatarSeed} size="md" />
+          <div
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
+            style={{
+              backgroundColor: `rgba(${accentRgb.join(',')}, 0.1)`,
+              borderColor: `rgba(${accentRgb.join(',')}, 0.25)`,
+            }}
+          >
+            <StreamKineticGlyph color={accentHex} energized={isEnergized} kind={kineticKind} />
+          </div>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-semibold text-text-primary">{agent.name}</p>
-            <p className="truncate font-mono text-[10px] text-text-muted">
+            <p className="truncate text-sm font-semibold text-zinc-100">{agent.name}</p>
+            <p className="truncate font-mono text-[10px] text-zinc-500">
               {agent.title || agent.id}
             </p>
           </div>

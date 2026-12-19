@@ -139,8 +139,10 @@ export function NewPipelineModal({ agents, onClose, onCreate }: NewPipelineModal
 
   return (
     <Modal
-      className="max-h-[85vh]"
-      description="Configure a new pipeline with crew members and stage layout."
+      accentRgb={[16, 185, 129]}
+      className="max-h-[88vh] max-w-[640px]"
+      description="Configure a custom pipeline with crew members and stage layout."
+      eyebrow="Pipeline Provisioning"
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
@@ -148,24 +150,24 @@ export function NewPipelineModal({ agents, onClose, onCreate }: NewPipelineModal
       title="New Pipeline"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <Button onClick={onClose} variant="ghost">
+          <Button onClick={onClose} size="sm" variant="ghost">
             Cancel
           </Button>
-          <Button disabled={!canSubmit || submitting} onClick={handleCreate} variant="primary">
+          <Button disabled={!canSubmit || submitting} onClick={handleCreate} size="sm" variant="primary">
             {submitting ? 'Creating...' : 'Create Pipeline'}
           </Button>
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-5">
         {error && (
-          <Card className="border-accent-red/35 bg-accent-red-bg">
-            <CardBody className="py-2 text-xs text-accent-red">{error}</CardBody>
+          <Card className="border-rose-500/40 bg-rose-500/10">
+            <CardBody className="py-2 text-xs text-rose-200">{error}</CardBody>
           </Card>
         )}
 
         <section aria-labelledby="pipeline-details" className="space-y-3">
-          <h3 className="font-mono text-[11px] font-semibold tracking-[0.1em] text-text-secondary uppercase" id="pipeline-details">
+          <h3 className="font-mono text-[10px] font-semibold tracking-[0.16em] text-zinc-400 uppercase" id="pipeline-details">
             Pipeline Details
           </h3>
           <Input
@@ -199,16 +201,16 @@ export function NewPipelineModal({ agents, onClose, onCreate }: NewPipelineModal
             placeholder="Default code line (optional, e.g. main)"
             value={gitBranch}
           />
-          <p className="font-mono text-[10px] text-text-dim">
+          <p className="font-mono text-[10px] text-zinc-500">
             Leave empty to auto-try
-            <span className="text-text-secondary"> main </span>
+            <span className="text-zinc-300"> main </span>
             and then
-            <span className="text-text-secondary"> master</span>.
+            <span className="text-zinc-300"> master</span>.
           </p>
         </section>
 
-        <section aria-labelledby="pipeline-agents" className="space-y-2">
-          <h3 className="font-mono text-[11px] font-semibold tracking-[0.1em] text-text-secondary uppercase" id="pipeline-agents">
+        <section aria-labelledby="pipeline-agents" className="space-y-2.5">
+          <h3 className="font-mono text-[10px] font-semibold tracking-[0.16em] text-zinc-400 uppercase" id="pipeline-agents">
             Crew Members
           </h3>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -218,10 +220,10 @@ export function NewPipelineModal({ agents, onClose, onCreate }: NewPipelineModal
               return (
                 <button
                   aria-pressed={selected}
-                  className={`rounded-md border px-3 py-2 text-left transition-colors ${
+                  className={`cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-all ${
                     selected
-                      ? 'border-accent-orange/45 bg-accent-orange-bg text-accent-orange'
-                      : 'border-border-secondary bg-surface-2 text-text-secondary hover:border-border-hover'
+                      ? 'border-amber-400/60 bg-amber-500/12 text-amber-200 shadow-[0_0_16px_rgba(245,158,11,0.1)]'
+                      : 'border-white/[0.08] bg-[#08090e] text-zinc-300 hover:border-white/[0.2] hover:text-white'
                   }`}
                   key={agent.id}
                   onClick={() => toggleAgent(agent.id)}
@@ -248,9 +250,9 @@ export function NewPipelineModal({ agents, onClose, onCreate }: NewPipelineModal
           )}
         </section>
 
-        <section aria-labelledby="pipeline-stages" className="space-y-2">
+        <section aria-labelledby="pipeline-stages" className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <h3 className="font-mono text-[11px] font-semibold tracking-[0.1em] text-text-secondary uppercase" id="pipeline-stages">
+            <h3 className="font-mono text-[10px] font-semibold tracking-[0.16em] text-zinc-400 uppercase" id="pipeline-stages">
               Stages
             </h3>
             <Button onClick={addStage} size="sm" variant="secondary">
@@ -260,13 +262,13 @@ export function NewPipelineModal({ agents, onClose, onCreate }: NewPipelineModal
 
           <div className="space-y-2">
             {stages.map((stage, index) => (
-              <div className="flex items-center gap-2 rounded-md border border-border-secondary bg-surface-2 p-2" key={`${stage.name}-${index}`}>
-                <span className="shrink-0 font-mono text-[11px] font-bold text-text-muted w-5 text-center">
+              <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#08090e] p-2.5" key={`${stage.name}-${index}`}>
+                <span className="w-5 shrink-0 text-center font-mono text-[11px] font-bold text-zinc-500">
                   {index + 1}
                 </span>
                 <input
                   aria-label={`Stage ${index + 1} color`}
-                  className="h-8 w-8 cursor-pointer rounded border border-border-primary bg-transparent"
+                  className="h-8 w-8 cursor-pointer rounded-lg border border-white/[0.1] bg-transparent"
                   onChange={(event) => updateStage(index, 'color', event.target.value)}
                   type="color"
                   value={stage.color}
@@ -291,11 +293,14 @@ export function NewPipelineModal({ agents, onClose, onCreate }: NewPipelineModal
                 />
                 <Button
                   aria-label={`Remove stage ${index + 1}`}
+                  className="h-8 w-8 px-0"
                   onClick={() => removeStage(index)}
                   size="sm"
                   variant="ghost"
                 >
-                  x
+                  <svg aria-hidden="true" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 16 16">
+                    <path d="M4 4l8 8M12 4l-8 8" />
+                  </svg>
                 </Button>
               </div>
             ))}

@@ -4,13 +4,13 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '../../lib/utils';
 
 const BADGE_TONE_CLASSES = {
-  accent: 'border-accent-orange/35 bg-accent-orange-bg text-accent-orange',
-  error: 'border-accent-red/35 bg-accent-red-bg text-accent-red',
-  info: 'border-accent-blue/35 bg-accent-blue-bg text-accent-blue',
-  neutral: 'border-border-secondary bg-surface-2 text-text-secondary',
-  success: 'border-accent-green/35 bg-accent-green-bg text-accent-green',
-  violet: 'border-accent-violet/35 bg-accent-violet-bg text-accent-violet',
-  warning: 'border-accent-amber/35 bg-accent-amber-bg text-accent-amber',
+  accent: 'border-amber-400/35 bg-amber-500/12 text-amber-300',
+  error: 'border-rose-500/35 bg-rose-500/12 text-rose-300',
+  info: 'border-sky-400/35 bg-sky-500/12 text-sky-300',
+  neutral: 'border-white/[0.1] bg-white/[0.05] text-text-secondary',
+  success: 'border-emerald-400/35 bg-emerald-500/12 text-emerald-300',
+  violet: 'border-violet-400/35 bg-violet-500/12 text-violet-300',
+  warning: 'border-amber-400/35 bg-amber-500/12 text-amber-300',
 } as const;
 
 type BadgeTone = keyof typeof BADGE_TONE_CLASSES;

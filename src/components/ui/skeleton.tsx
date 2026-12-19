@@ -8,7 +8,7 @@ export function Skeleton({ className, ...props }: SkeletonProps): React.JSX.Elem
   return (
     <div
       aria-hidden="true"
-      className={cn('animate-pulse rounded-md bg-surface-3/80', className)}
+      className={cn('animate-pulse rounded-lg bg-white/[0.06]', className)}
       {...props}
     />
   );

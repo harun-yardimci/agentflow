@@ -5,7 +5,10 @@ export type ApprovalMode = 'auto' | 'manual' | 'on_error';
 /** Dynamic model key — stored in DB, not hardcoded */
 export type ModelKey = string;
 export type TaskPriority = 'urgent' | 'high' | 'medium' | 'low';
-export type PageId = 'pipelines' | 'agents' | 'models' | 'settings';
+export type PageId = 'pipelines' | 'blueprints' | 'agents' | 'models' | 'settings';
+export type AutonomyMode = 'autopilot' | 'gates_only' | 'supervised';
+export type GateType = 'command' | 'git_clean_commit' | 'artifact_exists' | 'http_health' | 'browser_qa';
+export type VerificationStatus = 'none' | 'running' | 'passed' | 'healing' | 'failed';
 export type LogType = 'info' | 'success' | 'warning' | 'error' | 'model';
 
 export interface ModelConfig {
@@ -94,6 +97,11 @@ export interface Task {
   branch?: string | null;
   archivedAt?: string | null;
   autoRetry?: boolean;
+  verificationStatus?: VerificationStatus;
+  healCount?: number;
+  maxHealLoops?: number;
+  ownedPaths?: string[];
+  escalatedFromModel?: string | null;
 }
 
 export interface ExecutionRun {
@@ -195,6 +203,12 @@ export interface Pipeline {
   enabledAgents: string[];
   workingDir: string;
   gitBranch?: string | null;
+  autonomyMode?: AutonomyMode;
+  budgetCapUsd?: number | null;
+  blueprintId?: string | null;
+  integrationBranch?: string | null;
+  previewUrl?: string | null;
+  previewPort?: number | null;
   totalTokensUsed: number;
   totalCostUsd?: number;
   tokensByModel: Record<string, number>;
@@ -280,6 +294,8 @@ export interface Agent {
   title: string;
   avatarSeed: string;
   defaultModel: ModelKey;
+  escalationModel?: ModelKey | null;
+  capabilities?: Record<string, unknown>;
   prompt: string;
 }
 
@@ -329,4 +345,260 @@ export interface BreakdownPlan {
   summary: string;           // overall approach summary
   tasks: BreakdownTaskPlan[];
   reasoning: string;         // why certain agents were included/excluded
+}
+
+// ─── AgentFlow 2.0 Autonomous Factory Types ───
+
+export interface VerificationGate {
+  id: string;
+  pipelineId: string;
+  taskId: string | null;
+  stageIndex: number | null;
+  name: string;
+  gateType: GateType;
+  command: string;
+  required: boolean;
+  timeoutMs: number;
+  sortOrder: number;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface GateRunRecord {
+  id: string;
+  gateId: string;
+  gateName?: string;
+  gateType?: GateType;
+  pipelineId: string;
+  taskId: string;
+  runId: string | null;
+  attemptNumber: number;
+  status: 'passed' | 'failed' | 'timeout' | 'skipped';
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface VerificationSummary {
+  passed: boolean;
+  requiredFailed: GateRunRecord[];
+  optionalFailed: GateRunRecord[];
+  runs: GateRunRecord[];
+  totalGates: number;
+}
+
+export interface AttentionItem {
+  id: string;
+  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget';
+  severity: 'high' | 'medium' | 'info';
+  pipelineId: string;
+  pipelineName: string;
+  taskId: string | null;
+  taskName: string | null;
+  title: string;
+  detail: string;
+  createdAt: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface BudgetStatus {
+  pipelineId: string;
+  spentUsd: number;
+  capUsd: number | null;
+  percent: number | null;
+  state: 'unlimited' | 'ok' | 'warning' | 'exceeded';
+}
+
+export interface BlueprintStageDef {
+  name: string;
+  color: string;
+  maxParallel: number;
+}
+
+export interface BlueprintGateDef {
+  name: string;
+  gateType: GateType;
+  command: string;
+  stageIndex: number | null;
+  required: boolean;
+  timeoutMs: number;
+}
+
+export interface BlueprintTaskTemplate {
+  name: string;
+  agentId: string;
+  stage: number;
+  dependsOnIndices: number[];
+  ownedPaths: string[];
+  promptTemplate: string;
+  tags: string[];
+}
+
+export interface BlueprintConfig {
+  stages: BlueprintStageDef[];
+  enabledAgents: string[];
+  defaultGates: BlueprintGateDef[];
+  defaultRules: string;
+  previewCommand?: string;
+  taskTemplates: BlueprintTaskTemplate[];
+}
+
+export interface FactoryBlueprint {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  isBuiltin: boolean;
+  autonomyMode: AutonomyMode;
+  defaultBudgetUsd: number | null;
+  config: BlueprintConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  answer?: string;
+}
+
+export interface PipelineContract {
+  id: string;
+  pipelineId: string;
+  version: number;
+  status: 'draft' | 'frozen';
+  specMarkdown: string;
+  acceptanceCriteria: string[];
+  clarifications: ClarificationQuestion[];
+  createdAt: string;
+  frozenAt: string | null;
+}
+
+export interface BlackboardEntry {
+  id: string;
+  pipelineId: string;
+  taskId: string | null;
+  agentId: string | null;
+  category: string;
+  key: string;
+  value: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MergeTrainResult {
+  pipelineId: string;
+  integrationBranch: string;
+  mergedTaskIds: string[];
+  skippedTaskIds: string[];
+  conflictTaskId: string | null;
+  conflictFiles: string[];
+  fixerTaskId: string | null;
+  headCommit: string | null;
+}
+
+export interface DirectiveResult {
+  action: 'paused' | 'resumed' | 'budget_updated' | 'merge_train' | 'task_injected';
+  summary: string;
+  taskId?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface PreviewSession {
+  pipelineId: string;
+  port: number;
+  url: string;
+  command: string;
+  state: 'starting' | 'running' | 'stopped' | 'failed';
+  startedAt: string;
+  logs: string[];
+}
+
+export interface TelemetryEvent {
+  type: string;
+  data: Record<string, unknown>;
+  timestamp: string;
+}
+
+export type PlaybookCategory = 'lesson' | 'style' | 'fix' | 'architecture' | 'security';
+
+export interface PlaybookEntry {
+  id: string;
+  title: string;
+  category: PlaybookCategory;
+  triggerPattern: string;
+  guidance: string;
+  sourcePipelineId: string | null;
+  sourceTaskId: string | null;
+  confidence: number;
+  usageCount: number;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PolicyAction = 'allow' | 'warn' | 'require_approval' | 'block';
+export type PolicyCategory = 'dependency' | 'database' | 'secrets' | 'git_push' | 'deploy' | 'network';
+
+export interface GuardrailPolicy {
+  id: string;
+  name: string;
+  category: PolicyCategory;
+  pattern: string;
+  action: PolicyAction;
+  description: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface TaskCheckpoint {
+  id: string;
+  pipelineId: string;
+  taskId: string;
+  runId: string | null;
+  label: string;
+  gitSha: string;
+  branchName: string;
+  worktreePath: string | null;
+  taskStatus: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface GateArtifact {
+  id: string;
+  gateRunId: string;
+  pipelineId: string;
+  taskId: string;
+  kind: 'screenshot' | 'console_log' | 'network_log';
+  filePath: string;
+  mimeType: string;
+  meta: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface SandboxStatus {
+  available: boolean;
+  enabled: boolean;
+  image: string;
+  networkMode: string;
+  memoryLimit: string;
+  cpuLimit: string;
+  dockerVersion: string | null;
+  reason?: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  source: string;
+  eventType: string;
+  deliveryId: string | null;
+  externalRef: string;
+  pipelineId: string | null;
+  status: string;
+  summary: string;
+  createdAt: string;
 }

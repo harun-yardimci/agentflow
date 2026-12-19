@@ -53,7 +53,7 @@ export function FileDropZone({ onFiles, disabled, compact, className }: FileDrop
           onClick={openPicker}
           disabled={disabled}
           className={cn(
-            'inline-flex items-center justify-center rounded p-1 text-text-dim transition-colors hover:bg-surface-2 hover:text-text-secondary',
+            'inline-flex cursor-pointer items-center justify-center rounded-md p-1 text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-zinc-100',
             disabled && 'pointer-events-none opacity-40',
             className,
           )}
@@ -84,18 +84,18 @@ export function FileDropZone({ onFiles, disabled, compact, className }: FileDrop
       onDragLeave={handleDragLeave}
       onClick={openPicker}
       className={cn(
-        'cursor-pointer rounded-md border border-dashed p-3 text-center transition-colors',
+        'cursor-pointer rounded-xl border border-dashed p-3.5 text-center transition-all',
         isDragOver
-          ? 'border-accent-orange bg-accent-orange/5'
-          : 'border-border-secondary bg-surface-1 hover:border-border-hover',
+          ? 'border-amber-400/70 bg-amber-500/[0.08]'
+          : 'border-white/[0.1] bg-[#06070b] hover:border-white/[0.22] hover:bg-[#08090f]',
         disabled && 'pointer-events-none opacity-40',
         className,
       )}
     >
-      <p className="font-mono text-[11px] text-text-dim">
-        Drop files here or <span className="text-accent-orange">browse</span>
+      <p className="font-mono text-[11px] text-zinc-400">
+        Drop files here or <span className="text-amber-300">browse</span>
       </p>
-      <p className="mt-0.5 font-mono text-[9px] text-text-dim/60">
+      <p className="mt-0.5 font-mono text-[9.5px] text-zinc-500">
         Max 10 MB per file
       </p>
       <input

@@ -43,25 +43,25 @@ export function AttachmentChip({ attachment, onDelete, className }: AttachmentCh
     <>
       <div
         className={cn(
-          'group inline-flex items-center gap-1.5 rounded-md border border-border-secondary bg-surface-1 px-2 py-1 text-xs transition-colors hover:border-border-hover',
+          'group inline-flex items-center gap-1.5 rounded-lg border border-white/[0.09] bg-[#08090e] px-2.5 py-1 text-xs transition-colors hover:border-white/[0.2]',
           className,
         )}
       >
-        <span className="font-mono text-[9px] font-bold uppercase text-text-dim">{icon}</span>
+        <span className="font-mono text-[9px] font-bold uppercase text-zinc-500">{icon}</span>
         <button
           type="button"
           onClick={handleClick}
-          className="max-w-[140px] truncate text-text-secondary hover:text-accent-orange"
+          className="max-w-[140px] cursor-pointer truncate text-zinc-300 transition-colors hover:text-amber-300"
           title={attachment.originalName}
         >
           {attachment.originalName}
         </button>
-        <span className="font-mono text-[9px] text-text-dim">{formatSize(attachment.sizeBytes)}</span>
+        <span className="font-mono text-[9px] text-zinc-500">{formatSize(attachment.sizeBytes)}</span>
         {onDelete && (
           <button
             type="button"
             onClick={() => onDelete(attachment.id)}
-            className="ml-0.5 text-text-dim opacity-0 transition-opacity hover:text-accent-red group-hover:opacity-100"
+            className="ml-0.5 cursor-pointer text-zinc-500 opacity-0 transition-opacity hover:text-rose-400 group-hover:opacity-100"
             title="Remove"
           >
             <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -74,25 +74,26 @@ export function AttachmentChip({ attachment, onDelete, className }: AttachmentCh
       {/* Image preview modal */}
       {showPreview && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80"
+          className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md"
           onClick={() => setShowPreview(false)}
           onKeyDown={(e) => { if (e.key === 'Escape') setShowPreview(false); }}
           role="dialog"
           aria-modal="true"
         >
           <button
+            aria-label="Close image preview"
             type="button"
             onClick={() => setShowPreview(false)}
-            className="absolute right-4 top-4 text-white/70 hover:text-white"
+            className="absolute right-5 top-5 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/[0.12] bg-[#08090e]/90 text-zinc-300 transition hover:border-white/[0.25] hover:text-white"
           >
-            <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
           <img
             src={url}
             alt={attachment.originalName}
-            className="max-h-[85vh] max-w-[90vw] rounded-lg object-contain"
+            className="max-h-[85vh] max-w-[90vw] rounded-2xl border border-white/[0.1] object-contain shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
             onClick={(e) => e.stopPropagation()}
           />
         </div>
@@ -111,16 +112,16 @@ export function StagedFileChip({ file, onRemove }: StagedFileChipProps) {
   const icon = mimeIcon(file.type);
 
   return (
-    <div className="group inline-flex items-center gap-1.5 rounded-md border border-dashed border-accent-orange/30 bg-accent-orange/5 px-2 py-1 text-xs">
-      <span className="font-mono text-[9px] font-bold uppercase text-accent-orange/60">{icon}</span>
-      <span className="max-w-[140px] truncate text-text-secondary" title={file.name}>
+    <div className="group inline-flex items-center gap-1.5 rounded-lg border border-dashed border-amber-400/35 bg-amber-500/[0.08] px-2.5 py-1 text-xs">
+      <span className="font-mono text-[9px] font-bold uppercase text-amber-300/70">{icon}</span>
+      <span className="max-w-[140px] truncate text-zinc-200" title={file.name}>
         {file.name}
       </span>
-      <span className="font-mono text-[9px] text-text-dim">{formatSize(file.size)}</span>
+      <span className="font-mono text-[9px] text-zinc-500">{formatSize(file.size)}</span>
       <button
         type="button"
         onClick={onRemove}
-        className="ml-0.5 text-text-dim hover:text-accent-red"
+        className="ml-0.5 cursor-pointer text-zinc-400 hover:text-rose-400"
         title="Remove"
       >
         <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

@@ -83,6 +83,7 @@ export function PipelinesPage({
     archiveTask,
     unarchiveTask,
     archiveAllDone,
+    refresh,
     actionError,
     clearActionError,
   } = usePipelines();
@@ -519,6 +520,7 @@ export function PipelinesPage({
             onStart={startTask}
             onSkip={handleSkip}
             onOpenTask={(taskId) => void handleOpenTask(taskId)}
+            onRefresh={refresh}
             onUpdate={handleUpdateTask}
             task={selectedTask}
             tasks={pipeline.tasks}
@@ -538,19 +540,17 @@ export function PipelinesPage({
       )}
 
       {showSettings && pipeline && (
-        <div className="absolute inset-y-0 right-0 z-50 flex">
-          <Suspense fallback={null}>
-            <PipelineSettingsDrawer
-              onClose={() => setShowSettings(false)}
-              onDelete={() => {
-                setShowSettings(false);
-                setDeleteTargetId(pipeline.id);
-              }}
-              onUpdated={() => setShowSettings(false)}
-              pipeline={pipeline}
-            />
-          </Suspense>
-        </div>
+        <Suspense fallback={null}>
+          <PipelineSettingsDrawer
+            onClose={() => setShowSettings(false)}
+            onDelete={() => {
+              setShowSettings(false);
+              setDeleteTargetId(pipeline.id);
+            }}
+            onUpdated={() => setShowSettings(false)}
+            pipeline={pipeline}
+          />
+        </Suspense>
       )}
 
       {deleteTargetId && (() => {

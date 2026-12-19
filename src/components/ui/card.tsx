@@ -14,15 +14,15 @@ const CARD_STATUS_TONE_CLASSES = {
 export type CardStatusTone = keyof typeof CARD_STATUS_TONE_CLASSES;
 
 export const cardVariants = cva(
-  'rounded-lg border border-border-primary bg-surface-1 text-text-primary '
-    + 'shadow-card',
+  'rounded-xl border border-white/[0.08] bg-[#08090d]/95 text-text-primary '
+    + 'shadow-[0_12px_32px_rgba(0,0,0,0.62)] backdrop-blur-md',
   {
     variants: {
       variant: {
         default: '',
         interactive:
           'cursor-pointer transition-colors duration-150 '
-          + 'hover:border-border-hover hover:bg-surface-2',
+          + 'hover:border-white/[0.2] hover:bg-[#0d0f16]',
         'status-bordered': 'border-l-2',
       },
     },
@@ -65,7 +65,7 @@ export function Card({
 export interface CardHeaderProps extends React.HTMLAttributes<HTMLDivElement> {}
 
 export function CardHeader({ className, ...props }: CardHeaderProps): React.JSX.Element {
-  return <div className={cn('border-b border-border-primary px-4 py-3', className)} {...props} />;
+  return <div className={cn('border-b border-white/[0.06] px-4 py-3', className)} {...props} />;
 }
 
 export interface CardBodyProps extends React.HTMLAttributes<HTMLDivElement> {}
@@ -77,5 +77,5 @@ export function CardBody({ className, ...props }: CardBodyProps): React.JSX.Elem
 export interface CardFooterProps extends React.HTMLAttributes<HTMLDivElement> {}
 
 export function CardFooter({ className, ...props }: CardFooterProps): React.JSX.Element {
-  return <div className={cn('border-t border-border-primary px-4 py-3', className)} {...props} />;
+  return <div className={cn('border-t border-white/[0.06] px-4 py-3', className)} {...props} />;
 }

@@ -4,10 +4,10 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '../../lib/utils';
 
 export const textareaVariants = cva(
-  'w-full rounded-md border border-border-secondary bg-surface-2 px-3 py-2 '
+  'w-full rounded-lg border border-white/[0.1] bg-[#050609] px-3 py-2 '
     + 'font-mono text-xs text-text-primary placeholder:text-text-dim '
-    + 'outline-none transition-colors focus-visible:border-accent-orange '
-    + 'focus-visible:ring-2 focus-visible:ring-accent-orange/30 '
+    + 'outline-none transition-colors focus-visible:border-amber-400/60 '
+    + 'focus-visible:ring-2 focus-visible:ring-amber-400/25 '
     + 'aria-[invalid=true]:border-accent-red aria-[invalid=true]:ring-accent-red/20 '
     + 'disabled:cursor-not-allowed disabled:opacity-50',
   {

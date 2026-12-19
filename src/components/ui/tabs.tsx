@@ -70,7 +70,7 @@ export function TabsList({ className, ...props }: TabsListProps): React.JSX.Elem
   return (
     <div
       className={cn(
-        'inline-flex items-center rounded-md border border-border-primary bg-surface-1 p-1',
+        'inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#08090d] p-1',
         className,
       )}
       role="tablist"
@@ -97,10 +97,10 @@ export function TabsTrigger({
     <button
       aria-selected={isActive}
       className={cn(
-        'rounded px-3 py-1.5 font-mono text-[11px] transition-colors',
+        'rounded-full px-3.5 py-1.5 font-mono text-[11px] transition-colors',
         isActive
-          ? 'bg-surface-3 text-text-primary'
-          : 'text-text-secondary hover:text-text-primary',
+          ? 'bg-white/[0.12] text-white'
+          : 'text-zinc-400 hover:text-zinc-100',
         className,
       )}
       onClick={() => setValue(value)}

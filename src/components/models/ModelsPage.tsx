@@ -23,6 +23,7 @@ import type {
   UsageTimeseriesPoint,
 } from '@/types';
 
+import { CardEdgeRail } from '@/components/factory/StreamKineticGlyph';
 import { ModelCard, type ModelUsageStats } from './ModelCard';
 
 interface ProviderStatus {
@@ -114,7 +115,7 @@ function metricTone(index: number): string {
 
 function ModelsPageSkeleton(): JSX.Element {
   return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-6">
+    <div className="reactor-void flex-1 overflow-y-auto p-4 md:p-6">
       <div className="mx-auto max-w-[1380px] space-y-5">
         <div className="flex flex-col gap-2">
           <Skeleton className="h-7 w-56" />
@@ -159,7 +160,12 @@ function UsageTrendChart({
       <EmptyState
         className="py-8"
         description="Run a few tasks to build a daily token and cost trend."
-        icon={<span className="text-xl">📈</span>}
+        icon={
+          <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 20 20">
+            <path d="M3 15l4.5-4.5 3.5 3L17 6.5" />
+            <path d="M13 6.5h4v4" />
+          </svg>
+        }
         title="No trend data yet"
       />
     );
@@ -173,36 +179,36 @@ function UsageTrendChart({
       <div className="grid grid-cols-[72px_minmax(0,1fr)_64px] gap-3 text-[11px]">
         {points.map((point) => (
           <div className="contents" key={point.date}>
-            <span className="font-mono text-text-muted">{formatDateLabel(point.date)}</span>
+            <span className="font-mono text-zinc-500">{formatDateLabel(point.date)}</span>
             <div className="space-y-1.5">
-              <div className="h-2 overflow-hidden rounded-full bg-surface-0">
+              <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
                 <div
-                  className="h-full rounded-full bg-accent-blue/80"
+                  className="h-full rounded-full bg-sky-400/85"
                   style={{ width: `${Math.max((point.tokens / maxTokens) * 100, 4)}%` }}
                 />
               </div>
-              <div className="h-2 overflow-hidden rounded-full bg-surface-0">
+              <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
                 <div
-                  className="h-full rounded-full bg-accent-green/80"
+                  className="h-full rounded-full bg-emerald-400/85"
                   style={{ width: `${Math.max((point.costUsd / maxCost) * 100, 4)}%` }}
                 />
               </div>
             </div>
-            <div className="text-right font-mono text-text-secondary">
+            <div className="text-right font-mono text-zinc-300 tabular-nums">
               <div>{formatNumber(point.tokens)}</div>
-              <div className="text-accent-green">{formatCost(point.costUsd)}</div>
+              <div className="text-emerald-400">{formatCost(point.costUsd)}</div>
             </div>
           </div>
         ))}
       </div>
 
-      <div className="flex flex-wrap gap-3 text-[10px] uppercase tracking-wide text-text-muted">
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-2 w-2 rounded-full bg-accent-blue/80" />
+      <div className="flex flex-wrap gap-3 font-mono text-[10px] uppercase tracking-wide text-zinc-500">
+        <span className="flex items-center gap-1.5">
+          <span className="inline-block h-2 w-2 rounded-full bg-sky-400" />
           Tokens
         </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-2 w-2 rounded-full bg-accent-green/80" />
+        <span className="flex items-center gap-1.5">
+          <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
           Cost
         </span>
       </div>
@@ -220,7 +226,12 @@ function UsageBreakdownChart({
       <EmptyState
         className="py-8"
         description="Run tasks on multiple models to compare usage distribution."
-        icon={<span className="text-xl">🧮</span>}
+        icon={
+          <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 20 20">
+            <circle cx="10" cy="10" r="7" />
+            <path d="M10 3v7h7" />
+          </svg>
+        }
         title="No breakdown yet"
       />
     );
@@ -234,19 +245,19 @@ function UsageBreakdownChart({
         <div className="space-y-1.5" key={row.key}>
           <div className="flex items-center justify-between gap-3 text-[11px]">
             <span className={cn('truncate font-mono', metricTone(index))}>{row.label}</span>
-            <span className="font-mono text-text-secondary">
+            <span className="font-mono text-zinc-400 tabular-nums">
               {formatCost(row.costUsd)} · {formatNumber(row.tokens)} tokens
             </span>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-surface-0">
+          <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
             <div
               className={cn(
                 'h-full rounded-full',
                 index % 3 === 0
-                  ? 'bg-accent-blue/80'
+                  ? 'bg-sky-400/85'
                   : index % 3 === 1
-                    ? 'bg-accent-green/80'
-                    : 'bg-accent-orange/80',
+                    ? 'bg-emerald-400/85'
+                    : 'bg-amber-400/85',
               )}
               style={{ width: `${Math.max((row.costUsd / maxCost) * 100, 5)}%` }}
             />
@@ -317,6 +328,7 @@ export function ModelsPage(): JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [discoveryResults, setDiscoveryResults] =
     useState<DiscoveryResult[] | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
 
   const detectProviders = useCallback(async () => {
     setDetecting(true);
@@ -379,6 +391,21 @@ export function ModelsPage(): JSX.Element {
     } catch (discoverError) {
       setError(toErrorMessage(discoverError));
       throw discoverError;
+    }
+  }, [fetchAnalytics, refreshModels]);
+
+  const syncAllProviders = useCallback(async () => {
+    setSyncingAll(true);
+    setError(null);
+    try {
+      const { results } = await api.discoverModels();
+      setDiscoveryResults(results);
+      await refreshModels();
+      await fetchAnalytics();
+    } catch (discoverError) {
+      setError(toErrorMessage(discoverError));
+    } finally {
+      setSyncingAll(false);
     }
   }, [fetchAnalytics, refreshModels]);
 
@@ -469,34 +496,54 @@ export function ModelsPage(): JSX.Element {
   }
 
   const allMissing =
-    !detecting && !providers.claude && !providers.gemini && !providers.codex;
+    !detecting
+    && !providers.claude
+    && !providers.gemini
+    && !providers.codex
+    && !providers.antigravity;
   const summary = analytics?.summary;
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-6">
+    <div className="reactor-void font-ui flex-1 overflow-y-auto p-4 md:p-6">
       <div className="mx-auto max-w-[1380px] space-y-5">
-        <header className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <header className="flex flex-col gap-3 border-b border-white/[0.06] pb-5 md:flex-row md:items-center md:justify-between">
           <div>
-            <h2 className="text-2xl font-semibold text-text-primary">
+            <div className="flex items-center gap-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
+              <span className="font-mono text-[10px] tracking-[0.2em] text-zinc-500 uppercase">
+                Provider Matrix &amp; Telemetry
+              </span>
+            </div>
+            <h2 className="font-display mt-1 text-xl font-semibold text-white">
               Model Configuration
             </h2>
-            <p className="mt-1 text-sm text-text-secondary">
-              Provider availability plus frozen token and cost analytics by run,
-              task, and model.
+            <p className="mt-1 text-xs text-zinc-400">
+              CLI &amp; API provider engines plus frozen token and cost analytics by run, task, and model.
             </p>
           </div>
 
-          <Button
-            disabled={detecting}
-            onClick={() => void detectProviders()}
-            variant="secondary"
-          >
-            {detecting ? 'Detecting...' : 'Re-detect Providers'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              disabled={syncingAll}
+              onClick={() => void syncAllProviders()}
+              size="sm"
+              variant="primary"
+            >
+              {syncingAll ? 'Syncing Models...' : 'Sync All Models'}
+            </Button>
+            <Button
+              disabled={detecting}
+              onClick={() => void detectProviders()}
+              size="sm"
+              variant="secondary"
+            >
+              {detecting ? 'Detecting...' : 'Re-detect Providers'}
+            </Button>
+          </div>
         </header>
 
         {error && (
-          <div className="rounded-md border border-accent-red/35 bg-accent-red-bg px-3 py-2 text-sm text-accent-red">
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
             {error}
           </div>
         )}
@@ -508,66 +555,75 @@ export function ModelsPage(): JSX.Element {
                 Detect Again
               </Button>
             )}
-            description="Install claude, gemini, or codex CLI and ensure the binary is available on PATH."
-            icon={<span className="text-xl">⚠️</span>}
+            description="Install claude, gemini, codex, or agy CLI and ensure the binary is available on PATH."
+            icon={
+              <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 20 20">
+                <path d="M10 3.5l7.5 13h-15l7.5-13Z" />
+                <path d="M10 8v4M10 14.5h.01" />
+              </svg>
+            }
             title="No model providers detected"
           />
         )}
 
         <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <Card>
+          <Card className="relative overflow-hidden pl-1.5">
+            <CardEdgeRail rgb={[56, 189, 248]} steady />
             <CardBody className="space-y-1">
-              <div className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+              <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-500">
                 Total Tokens
               </div>
-              <div className="font-mono text-2xl font-semibold text-text-primary">
+              <div className="font-display text-2xl font-semibold text-white tabular-nums">
                 {formatNumber(summary?.totalTokens ?? 0)}
               </div>
-              <div className="text-xs text-text-secondary">
+              <div className="text-xs text-zinc-400">
                 {formatNumber(summary?.totalInputTokens ?? 0)} in ·{' '}
                 {formatNumber(summary?.totalOutputTokens ?? 0)} out
               </div>
             </CardBody>
           </Card>
 
-          <Card>
+          <Card className="relative overflow-hidden pl-1.5">
+            <CardEdgeRail rgb={[16, 185, 129]} steady />
             <CardBody className="space-y-1">
-              <div className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+              <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-500">
                 Total Cost
               </div>
-              <div className="font-mono text-2xl font-semibold text-text-primary">
+              <div className="font-display text-2xl font-semibold text-white tabular-nums">
                 {formatCost(summary?.totalCostUsd ?? 0)}
               </div>
-              <div className="text-xs text-text-secondary">
+              <div className="text-xs text-zinc-400">
                 Frozen historical spend across all recorded runs
               </div>
             </CardBody>
           </Card>
 
-          <Card>
+          <Card className="relative overflow-hidden pl-1.5">
+            <CardEdgeRail rgb={[245, 158, 11]} steady />
             <CardBody className="space-y-1">
-              <div className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+              <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-500">
                 Avg / Task
               </div>
-              <div className="font-mono text-2xl font-semibold text-text-primary">
+              <div className="font-display text-2xl font-semibold text-white tabular-nums">
                 {formatCompactCurrency(summary?.avgCostPerTask ?? 0)}
               </div>
-              <div className="text-xs text-text-secondary">
+              <div className="text-xs text-zinc-400">
                 {formatNumber(summary?.taskCount ?? 0)} tasks ·{' '}
                 {formatNumber(summary?.runCount ?? 0)} runs
               </div>
             </CardBody>
           </Card>
 
-          <Card>
+          <Card className="relative overflow-hidden pl-1.5">
+            <CardEdgeRail rgb={[244, 63, 94]} steady />
             <CardBody className="space-y-1">
-              <div className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+              <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-500">
                 Avg Tokens / Run
               </div>
-              <div className="font-mono text-2xl font-semibold text-text-primary">
+              <div className="font-display text-2xl font-semibold text-white tabular-nums">
                 {formatNumber(Math.round(summary?.avgTokensPerRun ?? 0))}
               </div>
-              <div className="text-xs text-text-secondary">
+              <div className="text-xs text-zinc-400">
                 Includes retries and failed attempts
               </div>
             </CardBody>
@@ -652,7 +708,7 @@ export function ModelsPage(): JSX.Element {
             <CardBody>
               {analytics && analytics.models.length > 0 ? (
                 <div className="space-y-2">
-                  <div className="grid grid-cols-[minmax(0,1.3fr)_auto_auto_auto] gap-3 border-b border-border-primary pb-2 text-[10px] uppercase tracking-wide text-text-muted">
+                  <div className="grid grid-cols-[minmax(0,1.3fr)_auto_auto_auto] gap-3 border-b border-white/[0.07] pb-2 font-mono text-[10px] uppercase tracking-wide text-zinc-500">
                     <span>Model</span>
                     <span className="text-right">Runs</span>
                     <span className="text-right">Tokens</span>
@@ -660,22 +716,22 @@ export function ModelsPage(): JSX.Element {
                   </div>
                   {analytics.models.map((row) => (
                     <div
-                      className="grid grid-cols-[minmax(0,1.3fr)_auto_auto_auto] gap-3 border-b border-border-subtle py-2 text-[11px] last:border-b-0"
+                      className="grid grid-cols-[minmax(0,1.3fr)_auto_auto_auto] gap-3 border-b border-white/[0.05] py-2 text-[11px] last:border-b-0"
                       key={row.key}
                     >
                       <div className="min-w-0">
-                        <div className="truncate font-mono text-text-primary">
+                        <div className="truncate font-mono text-zinc-100">
                           {row.label}
                         </div>
-                        <div className="text-text-muted">{row.taskCount} tasks</div>
+                        <div className="text-zinc-500">{row.taskCount} tasks</div>
                       </div>
-                      <span className="text-right font-mono text-text-secondary">
+                      <span className="text-right font-mono text-zinc-400 tabular-nums">
                         {formatNumber(row.runCount)}
                       </span>
-                      <span className="text-right font-mono text-text-secondary">
+                      <span className="text-right font-mono text-zinc-400 tabular-nums">
                         {formatNumber(row.tokens)}
                       </span>
-                      <span className="text-right font-mono text-text-primary">
+                      <span className="text-right font-mono text-zinc-100 tabular-nums">
                         {formatCost(row.costUsd)}
                       </span>
                     </div>
@@ -685,7 +741,11 @@ export function ModelsPage(): JSX.Element {
                 <EmptyState
                   className="py-8"
                   description="Model totals will appear after the first recorded runs."
-                  icon={<span className="text-xl">🗂️</span>}
+                  icon={
+                    <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 20 20">
+                      <path d="M3 15.5h14M6 12V8.5M10 12V5M14 12V7" />
+                    </svg>
+                  }
                   title="No model breakdown yet"
                 />
               )}
@@ -706,23 +766,23 @@ export function ModelsPage(): JSX.Element {
                 <div className="space-y-2">
                   {analytics.topTasks.map((task) => (
                     <div
-                      className="rounded-md border border-border-subtle bg-surface-2/60 px-3 py-2"
+                      className="rounded-xl border border-white/[0.07] bg-[#06070b] px-3.5 py-2.5"
                       key={task.taskId}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-text-primary">
+                          <div className="truncate text-sm font-semibold text-zinc-100">
                             {task.taskName}
                           </div>
-                          <div className="truncate text-[11px] text-text-secondary">
+                          <div className="truncate text-[11px] text-zinc-400">
                             {task.pipelineName}
                           </div>
                         </div>
-                        <span className="font-mono text-[11px] text-text-primary">
+                        <span className="font-mono text-[11px] text-amber-300 tabular-nums">
                           {formatCost(task.costUsd)}
                         </span>
                       </div>
-                      <div className="mt-2 flex flex-wrap gap-3 font-mono text-[10px] text-text-muted">
+                      <div className="mt-2 flex flex-wrap gap-3 font-mono text-[10px] text-zinc-500 tabular-nums">
                         <span>{formatNumber(task.tokens)} tokens</span>
                         <span>{formatNumber(task.runCount)} runs</span>
                         {task.lastRunAt && <span>{formatDateLabel(task.lastRunAt)}</span>}
@@ -734,7 +794,12 @@ export function ModelsPage(): JSX.Element {
                 <EmptyState
                   className="py-8"
                   description="Once tasks start consuming tokens, the top spenders will show up here."
-                  icon={<span className="text-xl">💸</span>}
+                  icon={
+                    <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 20 20">
+                      <circle cx="10" cy="10" r="7" />
+                      <path d="M10 6.5v7M12 8.2c0-.9-.9-1.5-2-1.5s-2 .6-2 1.5c0 1.8 4 1.2 4 3 0 .9-.9 1.5-2 1.5s-2-.6-2-1.5" />
+                    </svg>
+                  }
                   title="No costly tasks yet"
                 />
               )}
@@ -757,36 +822,40 @@ export function ModelsPage(): JSX.Element {
               <EmptyState
                 className="py-8"
                 description="Run a pipeline to populate model usage events."
-                icon={<span className="text-xl">🧾</span>}
+                icon={
+                  <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 20 20">
+                    <path d="M5 4h10v12H5zM8 8h4M8 11h4" />
+                  </svg>
+                }
                 title="No model usage yet"
               />
             ) : (
               <>
                 <div className="hidden md:block">
-                  <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.3fr)_auto_auto_auto] gap-3 border-b border-border-primary pb-2">
-                    <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+                  <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.3fr)_auto_auto_auto] gap-3 border-b border-white/[0.07] pb-2">
+                    <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-500">
                       Pipeline
                     </span>
-                    <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+                    <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-500">
                       Agent
                     </span>
-                    <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+                    <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-500">
                       Task
                     </span>
-                    <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+                    <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-500">
                       Model
                     </span>
-                    <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+                    <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-500">
                       Duration
                     </span>
-                    <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+                    <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-500">
                       Cost
                     </span>
                   </div>
 
                   {recentUsage.map((item) => (
                     <div
-                      className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.3fr)_auto_auto_auto] items-center gap-3 border-b border-border-subtle py-2 text-[11px] last:border-b-0"
+                      className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.3fr)_auto_auto_auto] items-center gap-3 border-b border-white/[0.05] py-2.5 text-[11px] last:border-b-0"
                       key={item.id}
                     >
                       <span className="truncate text-text-primary">
@@ -837,7 +906,7 @@ export function ModelsPage(): JSX.Element {
                 <div className="space-y-2 md:hidden">
                   {recentUsage.map((item) => (
                     <div
-                      className="rounded-md border border-border-subtle bg-surface-2/60 p-3"
+                      className="rounded-xl border border-white/[0.07] bg-[#06070b] p-3"
                       key={item.id}
                     >
                       <div className="flex items-center justify-between gap-2">

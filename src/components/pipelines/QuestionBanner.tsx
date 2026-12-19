@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import * as api from '@/lib/api';
 import { FileDropZone } from '@/components/atoms/FileDropZone';
 import { StagedFileChip } from '@/components/atoms/AttachmentChip';
+import { CardEdgeRail } from '@/components/factory/StreamKineticGlyph';
 
 /** Client-side polling interval (ms) for checking pending questions */
 const QUESTION_POLL_INTERVAL_MS = 1000;
@@ -157,37 +158,45 @@ export function QuestionBanner({ taskId, pipelineId, isRunning }: QuestionBanner
           <div
             key={q.id}
             className={cn(
-              'rounded-lg border p-3',
+              'relative overflow-hidden rounded-xl border bg-[#08090e] py-3.5 pr-4 pl-5',
               isAskQuestion
-                ? 'border-accent-orange/30 bg-accent-orange/5'
-                : 'border-accent-blue/30 bg-accent-blue/5',
+                ? 'border-amber-400/35'
+                : 'border-sky-400/35',
             )}
           >
+            <CardEdgeRail energized rgb={isAskQuestion ? [245, 158, 11] : [56, 189, 248]} />
             {/* Header */}
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="text-sm">
-                  {isAskQuestion ? '?' : '\u{1F6E1}'}
-                </span>
-                <span className="text-xs font-semibold uppercase tracking-wide text-text-dim">
-                  {isAskQuestion ? 'Agent Question' : `Tool: ${q.toolName}`}
+                {isAskQuestion ? (
+                  <svg aria-hidden="true" className="h-3.5 w-3.5 text-amber-300" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 16 16">
+                    <circle cx="8" cy="8" r="6" />
+                    <path d="M6.4 6.2a1.7 1.7 0 0 1 3.2.8c0 1.1-1.6 1.4-1.6 2.3M8 11.8h.01" />
+                  </svg>
+                ) : (
+                  <svg aria-hidden="true" className="h-3.5 w-3.5 text-sky-300" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 16 16">
+                    <path d="M8 2l5 2v4c0 3-2.2 5.2-5 6-2.8-.8-5-3-5-6V4l5-2Z" />
+                  </svg>
+                )}
+                <span className={cn('font-mono text-[10px] font-semibold uppercase tracking-[0.14em]', isAskQuestion ? 'text-amber-300' : 'text-sky-300')}>
+                  {isAskQuestion ? 'Agent Question' : `Tool Permission: ${q.toolName}`}
                 </span>
               </div>
               <CountdownTimer timeoutAt={q.timeoutAt} />
             </div>
 
             {/* Question text */}
-            <p className="mb-2 text-sm text-text-primary">
+            <p className="mb-2.5 text-xs leading-relaxed text-zinc-100">
               {q.question ?? `${q.toolName} permission request`}
             </p>
 
             {/* Tool input preview (for non-question requests) */}
             {!isAskQuestion && q.inputJson && (
-              <details className="mb-2">
-                <summary className="cursor-pointer text-[11px] text-text-dim hover:text-text-secondary">
+              <details className="mb-2.5">
+                <summary className="cursor-pointer font-mono text-[10.5px] text-zinc-400 hover:text-zinc-200">
                   Show input details
                 </summary>
-                <pre className="mt-1 max-h-24 overflow-auto rounded bg-surface-1 p-2 font-mono text-[10px] text-text-dim">
+                <pre className="mt-1.5 max-h-28 overflow-auto rounded-lg border border-white/[0.07] bg-[#040508] p-2.5 font-mono text-[10px] text-zinc-300">
                   {formatInputJson(q.inputJson)}
                 </pre>
               </details>
@@ -208,7 +217,7 @@ export function QuestionBanner({ taskId, pipelineId, isRunning }: QuestionBanner
                     value={getAnswerText(q.id)}
                     onChange={(e) => setAnswerText(q.id, e.target.value)}
                     placeholder="Type your answer..."
-                    className="w-full rounded border border-border bg-surface-1 p-2 pr-8 font-mono text-xs text-text-primary placeholder:text-text-dim focus:border-accent-orange focus:outline-none"
+                    className="w-full rounded-lg border border-white/[0.1] bg-[#050609] p-2.5 pr-9 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
                     rows={2}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -216,7 +225,7 @@ export function QuestionBanner({ taskId, pipelineId, isRunning }: QuestionBanner
                       }
                     }}
                   />
-                  <div className="absolute right-1 top-1">
+                  <div className="absolute right-1.5 top-1.5">
                     <FileDropZone
                       compact
                       onFiles={(files) =>
@@ -253,26 +262,28 @@ export function QuestionBanner({ taskId, pipelineId, isRunning }: QuestionBanner
                 onClick={() => handleRespond(q.id, 'allow')}
                 disabled={responding === q.id}
                 className={cn(
-                  'rounded px-3 py-1 text-xs font-medium transition-colors',
+                  'cursor-pointer rounded-full px-3.5 py-1 font-mono text-[11px] font-semibold transition-all',
                   isAskQuestion
-                    ? 'bg-accent-orange text-white hover:bg-accent-orange/80'
-                    : 'bg-accent-blue text-white hover:bg-accent-blue/80',
+                    ? 'bg-amber-500 text-black hover:bg-amber-400'
+                    : 'bg-sky-400 text-black hover:bg-sky-300',
                   responding === q.id && 'opacity-50',
                 )}
+                type="button"
               >
                 {responding === q.id ? '...' : (isAskQuestion ? 'Send' : 'Allow')}
               </button>
               <button
                 onClick={() => handleRespond(q.id, 'deny')}
                 disabled={responding === q.id}
-                className="rounded border border-border px-3 py-1 text-xs text-text-dim transition-colors hover:border-red-400 hover:text-red-400"
+                className="cursor-pointer rounded-full border border-white/[0.1] bg-white/[0.04] px-3.5 py-1 font-mono text-[11px] text-zinc-300 transition-colors hover:border-rose-400/50 hover:text-rose-300"
+                type="button"
               >
                 {isAskQuestion ? 'Skip' : 'Deny'}
               </button>
             </div>
 
             {error && (
-              <p className="mt-1 text-[10px] text-red-400">{error}</p>
+              <p className="mt-1.5 font-mono text-[10px] text-rose-400">{error}</p>
             )}
           </div>
         );

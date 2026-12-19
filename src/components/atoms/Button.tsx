@@ -2,25 +2,25 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex cursor-pointer items-center justify-center rounded-md border font-mono ' +
-    'transition-colors duration-150 focus-visible:outline-none ' +
-    'focus-visible:ring-2 focus-visible:ring-accent-orange/50 ' +
-    'disabled:cursor-not-allowed disabled:opacity-50',
+  'inline-flex cursor-pointer items-center justify-center rounded-lg border font-mono ' +
+    'transition-all duration-150 focus-visible:outline-none ' +
+    'focus-visible:ring-2 focus-visible:ring-amber-400/50 ' +
+    'disabled:cursor-not-allowed disabled:opacity-45',
   {
     variants: {
       variant: {
         ghost:
-          'border-border-secondary bg-surface-2 text-text-secondary hover:border-border-hover hover:bg-surface-3',
+          'border-white/[0.1] bg-white/[0.04] text-zinc-300 hover:border-white/[0.22] hover:bg-white/[0.08] hover:text-white',
         primary:
-          'border-accent-orange bg-accent-orange-bg text-accent-orange hover:bg-accent-orange/10',
+          'border-amber-400/70 bg-amber-500 font-semibold text-black hover:bg-amber-400',
         success:
-          'border-accent-green bg-accent-green-bg text-accent-green hover:bg-accent-green/10',
+          'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25',
         danger:
-          'border-accent-red/25 bg-accent-red-bg text-accent-red hover:bg-accent-red/10',
+          'border-rose-500/35 bg-rose-500/12 text-rose-300 hover:border-rose-400/60 hover:bg-rose-500/20',
       },
       size: {
         default: 'px-4 py-2 text-xs',
-        small: 'px-3 py-1 text-[11px]',
+        small: 'px-3 py-1.5 text-[11px]',
       },
     },
     defaultVariants: {

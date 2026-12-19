@@ -13,6 +13,13 @@ import * as api from '@/lib/api';
 import { CrewAvatar } from '@/components/atoms/CrewAvatar';
 import { ModelSelector } from '@/components/atoms/ModelSelector';
 import { QuestionBanner } from './QuestionBanner';
+import { TaskVerificationPanel } from '@/components/factory/TaskVerificationPanel';
+import { TaskCheckpointsPanel } from '@/components/factory/TaskCheckpointsPanel';
+import {
+  CardEdgeRail,
+  StreamKineticGlyph,
+  inferKineticKind,
+} from '@/components/factory/StreamKineticGlyph';
 import {
   type PendingTaskAttachmentUpload,
   formatAttachmentSize,
@@ -347,43 +354,43 @@ function StructuredMessageContent({ message }: { message: ConversationMessage })
       : [];
 
     return (
-      <details className="rounded border border-border-secondary bg-surface-0/50 px-2.5 py-2" open>
-        <summary className="cursor-pointer font-mono text-caption text-text-dim hover:text-text-secondary">
+      <details className="rounded-xl border border-white/[0.08] bg-[#040508] px-3 py-2.5" open>
+        <summary className="cursor-pointer font-mono text-caption text-zinc-400 hover:text-zinc-200">
           Session initialized
         </summary>
         <div className="mt-2 space-y-2">
-          <div className="flex flex-wrap gap-2 font-mono text-caption text-text-secondary">
+          <div className="flex flex-wrap gap-1.5 font-mono text-caption text-zinc-300">
             {sessionId && (
-              <span className="rounded bg-surface-1 px-2 py-1">
+              <span className="rounded-md border border-white/[0.07] bg-[#08090e] px-2 py-0.5">
                 session {sessionId.slice(0, 8)}
               </span>
             )}
-            {model && <span className="rounded bg-surface-1 px-2 py-1">{model}</span>}
-            {permissionMode && <span className="rounded bg-surface-1 px-2 py-1">{permissionMode}</span>}
-            {toolCount != null && <span className="rounded bg-surface-1 px-2 py-1">{toolCount} tools</span>}
-            {skillCount != null && <span className="rounded bg-surface-1 px-2 py-1">{skillCount} skills</span>}
+            {model && <span className="rounded-md border border-white/[0.07] bg-[#08090e] px-2 py-0.5">{model}</span>}
+            {permissionMode && <span className="rounded-md border border-white/[0.07] bg-[#08090e] px-2 py-0.5">{permissionMode}</span>}
+            {toolCount != null && <span className="rounded-md border border-white/[0.07] bg-[#08090e] px-2 py-0.5">{toolCount} tools</span>}
+            {skillCount != null && <span className="rounded-md border border-white/[0.07] bg-[#08090e] px-2 py-0.5">{skillCount} skills</span>}
           </div>
           {cwd && (
-            <div className="rounded border border-border-secondary bg-surface-1 px-2 py-1.5 font-mono text-caption text-text-dim">
+            <div className="rounded-lg border border-white/[0.07] bg-[#08090e] px-2.5 py-1.5 font-mono text-caption text-zinc-400">
               {cwd}
             </div>
           )}
           <div className="flex flex-wrap gap-2 font-mono text-caption">
-            <span className="rounded bg-emerald-500/10 px-2 py-1 text-emerald-300">
+            <span className="rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-0.5 text-emerald-300">
               {connectedServers.length} connected MCP
             </span>
             {failedServers.length > 0 && (
-              <span className="rounded bg-accent-red/10 px-2 py-1 text-accent-red">
+              <span className="rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-rose-300">
                 {failedServers.length} failed
               </span>
             )}
             {authServers.length > 0 && (
-              <span className="rounded bg-accent-yellow/10 px-2 py-1 text-accent-yellow">
+              <span className="rounded-full border border-amber-400/30 bg-amber-500/10 px-2.5 py-0.5 text-amber-300">
                 {authServers.length} need auth
               </span>
             )}
             {claudeCodeVersion && (
-              <span className="rounded bg-surface-1 px-2 py-1 text-text-dim">
+              <span className="rounded-full border border-white/[0.08] bg-[#08090e] px-2.5 py-0.5 text-zinc-400">
                 Claude Code {claudeCodeVersion}
               </span>
             )}
@@ -434,13 +441,13 @@ function StructuredMessageContent({ message }: { message: ConversationMessage })
     const isError = message.messageType === 'raw_stderr';
 
     return (
-      <details className="rounded border border-border-secondary bg-surface-0/50 px-2.5 py-2">
-        <summary className="cursor-pointer font-mono text-caption text-text-dim hover:text-text-secondary">
+      <details className="rounded-xl border border-white/[0.08] bg-[#040508] px-3 py-2">
+        <summary className="cursor-pointer font-mono text-caption text-zinc-400 hover:text-zinc-200">
           {title}
         </summary>
         <pre className={cn(
-          'mt-2 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded border border-border-secondary bg-surface-1 p-2 font-mono text-caption leading-4',
-          isError ? 'text-accent-red/80' : 'text-text-dim',
+          'mt-2 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.06] bg-[#08090e] p-2.5 font-mono text-caption leading-4',
+          isError ? 'text-rose-300/85' : 'text-zinc-400',
         )}>
           {truncateText(message.content, 16000)}
         </pre>
@@ -482,19 +489,19 @@ function MarkdownTextarea({
   const [preview, setPreview] = useState(false);
 
   return (
-    <div className="overflow-hidden rounded-md border border-border-secondary focus-within:border-accent-orange/60">
+    <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#06070b] focus-within:border-emerald-400/50">
       {preview ? (
-        <div className="min-h-[120px] bg-surface-1 p-3">
+        <div className="min-h-[120px] bg-[#06070b] p-3">
           {value.trim() ? (
             <MarkdownOutput content={value} />
           ) : (
-            <p className="text-xs text-text-dim italic">No content</p>
+            <p className="text-xs text-zinc-500 italic">No content</p>
           )}
         </div>
       ) : (
         <Textarea
           aria-label={label}
-          className="rounded-none border-0 focus:ring-0"
+          className="rounded-none border-0 bg-transparent focus:ring-0"
           disabled={disabled}
           onBlur={onBlur}
           onChange={(e) => onChange(e.target.value)}
@@ -502,7 +509,7 @@ function MarkdownTextarea({
           value={value}
         />
       )}
-      <div className="flex min-h-[32px] flex-wrap items-center gap-1.5 border-t border-border-secondary bg-surface-1 px-2 py-1">
+      <div className="flex min-h-[32px] flex-wrap items-center gap-1.5 border-t border-white/[0.06] bg-[#08090e] px-2 py-1">
         <button
           className={cn(
             'flex h-6 w-6 items-center justify-center rounded transition-colors',
@@ -533,7 +540,7 @@ function MarkdownTextarea({
 function SectionHeader({ id, children }: { id?: string; children: React.ReactNode }) {
   return (
     <h3
-      className="font-mono text-caption font-semibold tracking-[0.1em] text-text-secondary uppercase"
+      className="font-mono text-[10px] font-semibold tracking-[0.16em] text-zinc-400 uppercase"
       id={id}
     >
       {children}
@@ -797,15 +804,17 @@ function TaskFlowView({ task, tasks, agents }: { task: Task; tasks: Task[]; agen
     const agent = agents.find((a) => a.id === t.agentId);
     const model = getModel(t.model);
     return (
-      <div className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 ${
+      <div className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${
         isCurrent
-          ? 'border-accent-orange/40 bg-accent-orange/5'
-          : 'border-border-secondary bg-surface-1'
+          ? 'border-amber-400/45 bg-amber-500/[0.08]'
+          : 'border-white/[0.07] bg-[#050609]'
       }`}>
         <StatusDot size="sm" tone={statusToTone(t.status)} />
-        <span className="min-w-0 truncate font-mono text-caption text-text-primary">{t.name}</span>
+        <span className="min-w-0 truncate font-mono text-caption text-zinc-100">{t.name}</span>
         {isCurrent && (
-          <span className="ml-auto text-accent-orange text-caption">&#10003;</span>
+          <svg aria-hidden="true" className="ml-auto h-3.5 w-3.5 shrink-0 text-amber-300" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 16 16">
+            <path d="M3.5 8.5l3 3 6-7" />
+          </svg>
         )}
       </div>
     );
@@ -1111,8 +1120,10 @@ function ExecutionRunViewer({
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
 
-    const loadCycleData = async () => {
-      setRunsLoading(true);
+    const loadCycleData = async (isBackgroundPoll = false) => {
+      if (!isBackgroundPoll) {
+        setRunsLoading(true);
+      }
       try {
         const [nextAttempts, nextMessages] = await Promise.all([
           api.getTaskCycleAttempts(taskId, selectedCycleId),
@@ -1121,21 +1132,23 @@ function ExecutionRunViewer({
         if (!cancelled) {
           setAttempts(nextAttempts);
           setMessages(nextMessages);
-          setRunsLoading(false);
+          if (!isBackgroundPoll) {
+            setRunsLoading(false);
+          }
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !isBackgroundPoll) {
           setRunsLoading(false);
         }
       }
     };
 
-    void loadCycleData();
+    void loadCycleData(false);
 
     const currentLatestCycleId = cycles[cycles.length - 1]?.id ?? null;
     if (isRunning && selectedCycleId === currentLatestCycleId) {
       timer = setInterval(() => {
-        void loadCycleData();
+        void loadCycleData(true);
       }, 1000);
     }
 
@@ -1434,7 +1447,7 @@ function ExecutionRunViewer({
       {/* Conversation thread */}
       <div
         ref={scrollRef}
-        className="min-h-0 flex-1 overflow-y-auto rounded-md border border-border-secondary bg-surface-1 p-3"
+        className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-white/[0.07] bg-[#06070b] p-3.5"
       >
         {runsLoading && !selectedCycle ? (
           <div className="flex items-center gap-2 py-2">
@@ -1525,12 +1538,12 @@ function ExecutionRunViewer({
                   )}
 
                   <div className={cn(
-                    'px-3 py-3',
+                    'px-3.5 py-3',
                     isToolLike
-                      ? 'rounded-md border border-border-secondary bg-surface-0/40'
+                      ? 'rounded-xl border border-white/[0.07] bg-[#040508]'
                       : message.messageType === 'final_answer'
-                        ? 'rounded-lg rounded-tl-sm border border-accent-orange/30 bg-accent-orange/5'
-                        : 'rounded-lg rounded-tl-sm border border-border-secondary bg-surface-2/80',
+                        ? 'rounded-xl rounded-tl-sm border border-amber-400/30 bg-amber-500/[0.06]'
+                        : 'rounded-xl rounded-tl-sm border border-white/[0.08] bg-[#08090e]',
                   )}>
                     <StructuredMessageContent message={message} />
                     <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-micro text-text-dim">
@@ -1662,7 +1675,14 @@ function ExecutionRunViewer({
             )}
           </div>
         ) : (
-          <p className="font-mono text-caption text-text-dim">No output yet. Output will appear here once the task runs.</p>
+          <div className="flex h-full min-h-[120px] flex-col items-center justify-center rounded-lg border border-dashed border-white/[0.07] bg-[#040508] px-4 py-6 text-center">
+            <p className="font-mono text-xs text-zinc-400">
+              No execution output yet
+            </p>
+            <p className="mt-1 font-mono text-[11px] text-zinc-500">
+              Click Start above or run the Factory Core to stream live agent output here.
+            </p>
+          </div>
         )}
       </div>
 
@@ -1789,6 +1809,10 @@ function BranchPicker({
       }
       setShowDropdown(false);
     } else if (e.key === 'Escape') {
+      if (showDropdown) {
+        e.stopPropagation();
+        e.nativeEvent.stopImmediatePropagation();
+      }
       setShowDropdown(false);
       setInput(currentBranch ?? '');
     }
@@ -1801,10 +1825,10 @@ function BranchPicker({
           ref={inputRef}
           aria-label="Task start source"
           className={
-            'w-full rounded-md border bg-surface-1 px-2 py-1.5 font-mono text-caption outline-none transition-colors ' +
+            'w-full rounded-lg border bg-[#050609] px-3 py-1.5 font-mono text-caption outline-none transition-colors ' +
             (error
-              ? 'border-accent-red text-accent-red'
-              : 'border-border-secondary text-text-primary focus:border-accent-orange') +
+              ? 'border-rose-500/60 text-rose-300'
+              : 'border-white/[0.1] text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/60') +
             (!isEditable ? ' cursor-not-allowed opacity-50' : '')
           }
           disabled={!isEditable}
@@ -1825,11 +1849,11 @@ function BranchPicker({
 
         {/* Dropdown */}
         {showDropdown && isEditable && (
-          <div className="absolute left-0 right-0 top-full z-50 mt-0.5 max-h-48 overflow-y-auto rounded-md border border-border-secondary bg-surface-2 shadow-lg">
+          <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-y-auto rounded-xl border border-white/[0.1] bg-[#07080d]/98 py-1 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl">
             {loading ? (
-              <div className="px-2 py-1.5 text-caption text-text-dim">Loading branches...</div>
+              <div className="px-3 py-2 text-caption text-zinc-500">Loading branches...</div>
             ) : filtered.length === 0 ? (
-              <div className="px-2 py-1.5 text-caption text-text-dim">
+              <div className="px-3 py-2 text-caption text-zinc-500">
                 {input.trim() ? 'No matching branch found' : 'No branches'}
               </div>
             ) : (
@@ -1838,8 +1862,8 @@ function BranchPicker({
                   key={b}
                   type="button"
                   className={
-                    'block w-full px-2 py-1 text-left font-mono text-caption transition-colors hover:bg-surface-3 ' +
-                    (b === (currentBranch ?? '') ? 'text-accent-orange' : 'text-text-secondary')
+                    'block w-full cursor-pointer px-3 py-1.5 text-left font-mono text-caption transition-colors hover:bg-white/[0.06] ' +
+                    (b === (currentBranch ?? '') ? 'text-amber-300' : 'text-zinc-300')
                   }
                   onClick={() => void handleSelect(b)}
                 >
@@ -2250,11 +2274,13 @@ function GitPanel({
       )}
 
       <Modal
+        accentRgb={[56, 189, 248]}
         className="h-[85vh] max-w-[min(1100px,92vw)]"
         description="Review the full patch for this code line."
+        eyebrow="Git Patch Review"
         footer={
           <div className="flex items-center justify-end gap-2">
-            <Button onClick={() => setShowDiff(false)} variant="ghost">
+            <Button onClick={() => setShowDiff(false)} size="sm" variant="ghost">
               Close
             </Button>
           </div>
@@ -2265,14 +2291,14 @@ function GitPanel({
           <div className="space-y-1">
             <div>Diff Viewer</div>
             {status.exists && (
-              <div className="font-mono text-caption font-normal text-text-dim">
+              <div className="font-mono text-caption font-normal text-zinc-400">
                 {status.branch} vs {status.mainBranch}
               </div>
             )}
           </div>
         }
       >
-        <div className="h-full overflow-auto rounded-md border border-border-secondary bg-surface-0 p-3">
+        <div className="h-full overflow-auto rounded-xl border border-white/[0.08] bg-[#040508] p-4">
           <pre className="whitespace-pre font-mono text-caption leading-5">
             {(diff ?? '').split('\n').map((line, i) => {
               let cls = 'text-text-dim';
@@ -2326,6 +2352,7 @@ interface TaskDrawerProps {
   onClose: () => void;
   onDismissActionMessage?: () => void;
   onOpenTask?: (taskId: string) => void;
+  onRefresh?: () => Promise<void> | void;
   onUpdate: (update: Partial<Task>) => Promise<void> | void;
   onApprove?: (id: string) => void;
   onReject?: (id: string) => void;
@@ -2346,6 +2373,7 @@ export function TaskDrawer({
   onClose,
   onDismissActionMessage,
   onOpenTask,
+  onRefresh,
   onUpdate,
   onApprove,
   onReject,
@@ -2374,6 +2402,7 @@ export function TaskDrawer({
   const [noteDirty, setNoteDirty] = useState(false);
   const [noteSaving, setNoteSaving] = useState(false);
   const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'execution' | 'gates_git' | 'config'>('execution');
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attachmentRequestRef = useRef(0);
@@ -2513,6 +2542,7 @@ export function TaskDrawer({
 
   useEffect(() => {
     setShowRestartConfirm(false);
+    setRestarting(false);
   }, [task.id, task.status]);
 
   const dependencyCandidates = useMemo(() => {
@@ -2642,11 +2672,13 @@ export function TaskDrawer({
 
   const handleRestartFresh = async () => {
     setRestarting(true);
+    setUpdateError(null);
     try {
       await api.restartTaskFresh(task.id);
       setShowRestartConfirm(false);
-    } catch {
-      // ignore
+      await onRefresh?.();
+    } catch (err) {
+      setUpdateError(toErrorMessage(err));
     } finally {
       setRestarting(false);
     }
@@ -2654,20 +2686,70 @@ export function TaskDrawer({
 
   const handleNoteSave = async () => {
     setNoteSaving(true);
+    setUpdateError(null);
     try {
       await api.updateTaskNote(task.id, note);
       setNoteDirty(false);
-    } catch {
-      // ignore
+    } catch (err) {
+      setUpdateError(toErrorMessage(err));
     } finally {
       setNoteSaving(false);
     }
   };
 
   const taskCost = task.costUsd != null ? formatCost(task.costUsd) : null;
-  const drawerWidthClassName = 'w-[min(97vw,1320px)] min-w-[1080px] max-w-none';
-  const panelClassName = 'rounded-xl border border-border-secondary bg-surface-1/80 p-4';
-  const mutedPanelClassName = 'rounded-xl border border-border-secondary bg-surface-0/70 p-4';
+  const panelClassName = 'rounded-xl border border-white/[0.08] bg-[#08090e] p-4';
+  const mutedPanelClassName = 'rounded-xl border border-white/[0.06] bg-[#06070b] p-4';
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (previewAttachment) {
+        setPreviewAttachment(null);
+        return;
+      }
+      // Do not close TaskDrawer if a nested modal/dialog (e.g. Git Diff Viewer) is mounted on top
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      if (dialogs.length > 1) return;
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, previewAttachment]);
+  const upstreamTasks = useMemo(
+    () => task.dependsOn
+      .map((id) => tasks.find((t) => t.id === id))
+      .filter((t): t is Task => Boolean(t)),
+    [task.dependsOn, tasks],
+  );
+  const downstreamTasks = useMemo(
+    () => tasks.filter((t) => t.dependsOn.includes(task.id)),
+    [task.id, tasks],
+  );
+  const kineticKind = inferKineticKind({
+    name: task.name,
+    agentId: task.agentId,
+    ownedPaths: task.ownedPaths,
+    status: task.status,
+    verificationStatus: task.verificationStatus,
+  });
+  const headerAccentRgb: [number, number, number] =
+    task.verificationStatus === 'healing' || task.status === 'failed' || task.status === 'blocked'
+      ? [244, 63, 94]
+      : task.status === 'running' || task.status === 'completed'
+        ? [16, 185, 129]
+        : task.status === 'awaiting_approval'
+          ? [245, 158, 11]
+          : [148, 163, 184];
+  const headerAccentHex =
+    task.verificationStatus === 'healing' || task.status === 'failed' || task.status === 'blocked'
+      ? '#fda4af'
+      : task.status === 'running' || task.status === 'completed'
+        ? '#6ee7b7'
+        : task.status === 'awaiting_approval'
+          ? '#fcd34d'
+          : '#cbd5e1';
+  const modelShort = task.model.includes(':') ? task.model.split(':')[1] : task.model;
 
   const renderPrimaryActions = () => (
     <>
@@ -2923,24 +3005,24 @@ export function TaskDrawer({
 
   const advancedPanel = (
     <details className={mutedPanelClassName}>
-      <summary className="cursor-pointer list-none font-mono text-caption font-semibold tracking-[0.08em] text-text-secondary uppercase">
+      <summary className="cursor-pointer list-none font-mono text-[10px] font-semibold tracking-[0.16em] text-zinc-400 uppercase hover:text-zinc-200">
         Advanced context
       </summary>
-      <div className="mt-4 space-y-4">
-        <div className="rounded-md border border-border-secondary bg-surface-1 px-3 py-2">
-          <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-caption">
-            <span className="text-text-dim">Type</span>
-            <span className="text-text-secondary">{task.taskType}</span>
-            <span className="text-text-dim">Dependencies</span>
-            <span className="text-text-secondary">{task.dependsOn.length}</span>
-            <span className="text-text-dim">Workspace mode</span>
-            <span className="text-text-secondary">
+      <div className="mt-3 space-y-3">
+        <div className="rounded-lg border border-white/[0.07] bg-[#040508] px-3.5 py-2.5">
+          <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-caption">
+            <span className="text-zinc-500">Type</span>
+            <span className="font-mono text-zinc-200">{task.taskType}</span>
+            <span className="text-zinc-500">Dependencies</span>
+            <span className="font-mono text-zinc-200">{task.dependsOn.length}</span>
+            <span className="text-zinc-500">Workspace mode</span>
+            <span className="font-mono text-zinc-200">
               {getWorkspaceModeLabel(task)}
             </span>
-            <span className="text-text-dim">Starts from</span>
-            <span className="text-text-secondary">{getStartsFromLabel(task)}</span>
-            <span className="text-text-dim">Workspace path</span>
-            <span className="text-text-secondary">
+            <span className="text-zinc-500">Starts from</span>
+            <span className="font-mono text-zinc-200">{getStartsFromLabel(task)}</span>
+            <span className="text-zinc-500">Workspace path</span>
+            <span className="break-all font-mono text-zinc-300">
               {task.worktreePath ??
                 (task.useWorktree ? 'pending isolated workspace' : 'shared project workspace')}
             </span>
@@ -2990,11 +3072,11 @@ export function TaskDrawer({
   );
 
   const followUpPanel = (
-    <section className="py-4">
+    <section className="pt-3">
       <SectionHeader>{isRunning || canFollowUp ? 'Follow-up' : 'Next action'}</SectionHeader>
-      <div className="mt-3 flex items-start gap-3">
+      <div className="mt-2.5 flex items-start gap-2.5">
         <textarea
-          className="flex-1 resize-none rounded-md border border-border-secondary bg-surface-0 px-3 py-2 font-mono text-caption leading-relaxed text-text-primary placeholder:text-text-dim focus:border-accent-orange focus:outline-none disabled:opacity-40"
+          className="flex-1 resize-none rounded-xl border border-white/[0.08] bg-[#06070b] px-3 py-2 font-mono text-caption leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-400/50 focus:outline-none disabled:opacity-40"
           disabled={!canDraftFollowUp}
           onChange={(e) => setFollowUp(e.target.value)}
           onKeyDown={(e) => {
@@ -3004,10 +3086,10 @@ export function TaskDrawer({
             }
           }}
           placeholder={isRunning ? 'Write a follow-up while the task runs...' : 'Send a follow-up message...'}
-          rows={5}
+          rows={3}
           value={followUp}
         />
-        <div className="flex w-[136px] shrink-0 flex-col gap-2">
+        <div className="flex w-[124px] shrink-0 flex-col gap-2">
           {isRunning && onAbort && (
             <Button
               className="h-8 w-full px-3 text-caption"
@@ -3040,7 +3122,16 @@ export function TaskDrawer({
             <Button
               className="h-8 w-full px-3 text-caption"
               disabled={restarting}
-              onClick={() => { setRestarting(true); onRetry(task.id); }}
+              onClick={async () => {
+                setRestarting(true);
+                try {
+                  const guidance = followUp.trim() || undefined;
+                  await Promise.resolve(onRetry(task.id, guidance));
+                  if (guidance) setFollowUp('');
+                } finally {
+                  setRestarting(false);
+                }
+              }}
               size="sm"
               variant="primary"
             >
@@ -3087,131 +3178,236 @@ export function TaskDrawer({
   );
 
   const executionLayout = (
-    <div className="flex min-h-0 flex-1 overflow-hidden">
-      <div className="min-w-0 flex-1 overflow-hidden p-4">
-        <div className="flex h-full min-h-0 flex-col divide-y divide-border-primary">
-          <div className="shrink-0">
-            {briefEditorPanel}
-          </div>
-          <div className="min-h-[440px] flex-1 overflow-hidden">
-            {executionPanel}
-          </div>
-          <div className="shrink-0">
-            {followUpPanel}
-          </div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Clean Obsidian Inspector Tab Bar */}
+      <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] bg-[#030407] px-5 py-2.5">
+        <div className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#08090e] p-1">
+          {(
+            [
+              ['execution', 'Execution & Brief'],
+              ['gates_git', 'Gates & Git'],
+              ['config', 'Task Config'],
+            ] as const
+          ).map(([tabId, label]) => (
+            <button
+              key={tabId}
+              className={cn(
+                'rounded-full px-3 py-1 font-ui text-[11px] font-medium transition',
+                inspectorTab === tabId
+                  ? 'bg-white/[0.12] text-white'
+                  : 'text-zinc-400 hover:text-zinc-200',
+              )}
+              onClick={() => setInspectorTab(tabId)}
+              type="button"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {renderPrimaryActions()}
         </div>
       </div>
 
-      <div className="w-[380px] shrink-0 overflow-y-auto border-l border-border-primary p-4">
-        <div className="space-y-4">
-          {taskControlsPanel}
-          {gitPanel}
-          {flowPanel}
-          {tagsPanel}
-          {notesPanel}
-          {advancedPanel}
+      {inspectorTab === 'execution' && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4">
+          {/* Interactive Upstream / Downstream Dependency Strip */}
+          {(upstreamTasks.length > 0 || downstreamTasks.length > 0) && (
+            <div className="mb-3.5 flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-white/[0.07] bg-[#08090e] px-3.5 py-2 font-mono text-[10.5px]">
+              {upstreamTasks.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-zinc-500 uppercase">Depends on:</span>
+                  {upstreamTasks.map((dep) => (
+                    <button
+                      key={dep.id}
+                      className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-sky-200 transition hover:border-sky-400/60 hover:bg-sky-500/20"
+                      onClick={() => onOpenTask?.(dep.id)}
+                      type="button"
+                    >
+                      {dep.name} ({dep.status})
+                    </button>
+                  ))}
+                </div>
+              )}
+              {downstreamTasks.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-zinc-500 uppercase">Unlocks:</span>
+                  {downstreamTasks.map((next) => (
+                    <button
+                      key={next.id}
+                      className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/20"
+                      onClick={() => onOpenTask?.(next.id)}
+                      type="button"
+                    >
+                      {next.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto lg:grid-cols-12 lg:overflow-hidden">
+            <div className="flex min-h-0 flex-col justify-between gap-3 rounded-xl border border-white/[0.07] bg-[#06070b] p-4 lg:col-span-5 lg:overflow-y-auto">
+              <div className="min-w-0">
+                {briefEditorPanel}
+              </div>
+              <div className="shrink-0 border-t border-white/[0.06] pt-3">
+                {followUpPanel}
+              </div>
+            </div>
+            <div className="flex min-h-[300px] flex-col overflow-hidden rounded-xl border border-white/[0.07] bg-[#06070b] p-4 lg:col-span-7">
+              {executionPanel}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
+
+      {inspectorTab === 'gates_git' && (
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="space-y-4 lg:col-span-5">
+              <TaskVerificationPanel task={task} />
+              <TaskCheckpointsPanel
+                onForked={(forkedId) => onOpenTask?.(forkedId)}
+                onMutated={onRefresh}
+                task={task}
+              />
+              {flowPanel}
+            </div>
+            <div className="lg:col-span-7">
+              {gitPanel}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {inspectorTab === 'config' && (
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="space-y-4">
+              {taskControlsPanel}
+              {tagsPanel}
+            </div>
+            <div className="space-y-4">
+              {notesPanel}
+              {advancedPanel}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 
   return (
-    <>
-      <div
-        className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]"
-        onClick={onClose}
-        role="presentation"
-      />
-      <aside
+    <div
+      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/78 p-4 backdrop-blur-md sm:p-6"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+      role="presentation"
+    >
+      <section
         aria-modal="true"
-        className={cn(
-          'fixed inset-y-0 right-0 z-50 flex h-full flex-col overflow-hidden border-l border-border-primary bg-surface-0 shadow-float',
-          drawerWidthClassName,
-        )}
+        className="font-ui relative flex h-[min(88vh,860px)] w-full max-w-[1060px] flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#040508]/98 shadow-[0_32px_100px_rgba(0,0,0,0.94)] backdrop-blur-2xl"
         role="dialog"
       >
-        <header className="border-b border-border-primary px-4 py-3">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <div className="flex min-w-0 items-center gap-2">
-                <CrewAvatar
-                  seed={agent?.avatarSeed || agent?.name || task.agentId}
-                  size="xs"
-                  name={agent?.name}
-                  title={agent?.title}
-                />
-                <h2 className="min-w-0 truncate font-mono text-sm font-semibold text-text-primary">
-                  {task.name}
-                </h2>
+        <header className="relative overflow-hidden border-b border-white/[0.07] bg-[#06070b] px-5 py-4">
+          <CardEdgeRail
+            energized={isRunning || task.verificationStatus === 'healing'}
+            rgb={headerAccentRgb}
+            steady={!isRunning && task.verificationStatus !== 'healing'}
+          />
+          <div className="flex items-start justify-between gap-4 pl-2">
+            <div className="min-w-0 flex-1">
+              {/* Unambiguous Task Inspector Eyebrow */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-[9.5px] font-semibold tracking-[0.18em] text-zinc-500 uppercase">
+                  Task Inspector
+                </span>
+                <span className="rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[9px] text-zinc-400 uppercase">
+                  Wave {task.stage + 1}
+                </span>
                 <Badge size="sm" tone={statusToBadgeTone(task.status)}>
                   {formatStatus(task.status).toUpperCase()}
                 </Badge>
               </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2 pl-7 font-mono text-caption text-text-dim">
-                <span>{agent?.name ?? task.agentId}</span>
-                <span>·</span>
-                <span className="max-w-[280px] truncate" title={task.id}>{task.id}</span>
-                <span>·</span>
-                <span>{task.createdAt ?? 'n/a'}</span>
+
+              {/* Task Title + Kinetic Role Viewport */}
+              <div className="mt-2 flex items-center gap-3">
+                <div
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
+                  style={{
+                    backgroundColor: `rgba(${headerAccentRgb.join(',')}, 0.1)`,
+                    borderColor: `rgba(${headerAccentRgb.join(',')}, 0.3)`,
+                  }}
+                >
+                  <StreamKineticGlyph
+                    animated={isRunning || task.verificationStatus === 'healing'}
+                    color={headerAccentHex}
+                    energized={isRunning || task.verificationStatus === 'healing'}
+                    kind={kineticKind}
+                  />
+                </div>
+                <h2 className="font-display min-w-0 truncate text-base font-semibold text-white">
+                  {task.name}
+                </h2>
+              </div>
+
+              {/* Explicit Assigned Agent & Runtime Metadata Strip */}
+              <div className="mt-2.5 flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-zinc-400">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] py-0.5 pr-2.5 pl-1 text-zinc-200">
+                  <CrewAvatar
+                    seed={agent?.avatarSeed || agent?.name || task.agentId}
+                    size="xs"
+                    name={agent?.name}
+                    title={agent?.title}
+                  />
+                  <span className="text-zinc-500">Agent:</span>
+                  <span>{agent?.name ?? task.agentId}</span>
+                  <span className="text-zinc-600">·</span>
+                  <span className="text-zinc-400">{modelShort}</span>
+                </span>
+                {task.duration && <span>{task.duration}</span>}
+                {taskCost && <span className="text-emerald-300">{taskCost}</span>}
                 {task.tokens != null && (
-                  <>
-                    <span>·</span>
-                    <span>{task.tokens.toLocaleString()} tokens</span>
-                  </>
-                )}
-                {task.inputTokens != null && task.outputTokens != null && (
-                  <>
-                    <span>·</span>
-                    <span>
-                      {task.inputTokens.toLocaleString()} in /{' '}
-                      {task.outputTokens.toLocaleString()} out
-                    </span>
-                  </>
-                )}
-                {task.duration && (
-                  <>
-                    <span>·</span>
-                    <span>{task.duration}</span>
-                  </>
-                )}
-                {taskCost && (
-                  <>
-                    <span>·</span>
-                    <span>{taskCost}</span>
-                  </>
+                  <span>{task.tokens.toLocaleString()} tokens</span>
                 )}
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+
+            <div className="flex shrink-0 items-center gap-1.5">
               {renderSecondaryActions()}
-              <Button aria-label="Close panel" className="h-8 w-8" onClick={onClose} size="sm" variant="ghost">
-                x
-              </Button>
+              <button
+                aria-label="Close panel"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-zinc-400 transition hover:border-white/[0.2] hover:bg-white/[0.1] hover:text-white"
+                onClick={onClose}
+                type="button"
+              >
+                <svg aria-hidden="true" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 16 16">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
             </div>
           </div>
         </header>
 
-        <div className="border-b border-border-primary px-4 py-3">
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {renderPrimaryActions()}
-            </div>
-          </div>
-        </div>
-
         {(actionMessage || updateError) && (
           <div
             className={cn(
-              'mx-4 mt-3 flex items-center gap-2 rounded-md px-3 py-2 text-xs',
+              'mx-5 mt-3 flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs',
               actionMessage
-                ? 'border border-accent-amber/40 bg-accent-amber/10 text-accent-amber'
-                : 'border border-accent-red/40 bg-accent-red-bg text-accent-red',
+                ? 'border border-amber-400/35 bg-amber-500/10 text-amber-200'
+                : 'border border-rose-500/35 bg-rose-500/10 text-rose-200',
             )}
           >
             <span className="min-w-0 flex-1">{actionMessage || updateError}</span>
             {actionMessage && onDismissActionMessage && (
               <button
-                className="shrink-0 font-mono text-xs text-text-dim transition-colors hover:text-text-primary"
+                className="shrink-0 font-mono text-xs text-zinc-400 transition-colors hover:text-white"
                 onClick={onDismissActionMessage}
                 type="button"
               >
@@ -3222,7 +3418,7 @@ export function TaskDrawer({
         )}
 
         {task.interactiveMode && task.status === 'running' && (
-          <div className="px-4 pt-3">
+          <div className="px-5 pt-3">
             <QuestionBanner isRunning taskId={task.id} pipelineId={pipelineId} />
           </div>
         )}
@@ -3232,31 +3428,34 @@ export function TaskDrawer({
         {/* Image preview modal */}
         {previewAttachment && (
           <div
-            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm"
+            className="animate-fade-in fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-md"
             onClick={() => setPreviewAttachment(null)}
             onKeyDown={(e) => { if (e.key === 'Escape') setPreviewAttachment(null); }}
             role="dialog"
             tabIndex={-1}
           >
             <button
-              className="absolute right-4 top-4 rounded-md bg-surface-2 px-2.5 py-1 font-mono text-caption text-text-primary transition-colors hover:bg-surface-3"
+              aria-label="Close preview"
+              className="absolute right-5 top-5 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/[0.12] bg-[#08090e]/90 text-zinc-300 transition hover:border-white/[0.25] hover:text-white"
               onClick={() => setPreviewAttachment(null)}
               type="button"
             >
-              close
+              <svg aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 16 16">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
             </button>
             <img
               alt={previewAttachment.originalName}
-              className="max-h-[85vh] max-w-[90vw] rounded-lg object-contain"
+              className="max-h-[85vh] max-w-[90vw] rounded-2xl border border-white/[0.1] object-contain shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
               onClick={(e) => e.stopPropagation()}
               src={api.getAttachmentUrl(previewAttachment.id)}
             />
-            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-md bg-surface-2/80 px-3 py-1.5 font-mono text-caption text-text-secondary">
+            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-full border border-white/[0.1] bg-[#08090e]/95 px-4 py-1.5 font-mono text-[11px] text-zinc-300 backdrop-blur-xl">
               {previewAttachment.originalName}
             </div>
           </div>
         )}
-      </aside>
-    </>
+      </section>
+    </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { cn } from '@/lib/utils';
-import { Button } from '@/components/atoms/Button';
+import { Button } from '@/components/ui';
+import { CardEdgeRail, StreamKineticGlyph } from '@/components/factory/StreamKineticGlyph';
 import * as api from '@/lib/api';
 
 type Step = 0 | 1 | 2;
@@ -81,60 +82,36 @@ function WelcomeStep() {
     <div className="flex flex-col items-center text-center">
       <div
         className={cn(
-          'mb-6 flex h-16 w-16 items-center justify-center',
-          'rounded-xl border border-accent-orange/30 bg-accent-orange-bg',
+          'mb-5 flex h-16 w-16 items-center justify-center',
+          'rounded-full border border-emerald-400/35 bg-emerald-500/10 shadow-[0_0_32px_rgba(16,185,129,0.22)]',
         )}
       >
-        <svg
-          width="32"
-          height="32"
-          viewBox="0 0 32 32"
-          fill="none"
-          className="text-accent-orange"
-        >
-          <path
-            d="M16 4L28 10V22L16 28L4 22V10L16 4Z"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M16 16L28 10M16 16L4 10M16 16V28"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-          />
-          <circle cx="16" cy="16" r="3" fill="currentColor" opacity="0.3" />
-        </svg>
+        <StreamKineticGlyph color="#6ee7b7" energized kind="architect" />
       </div>
 
-      <h2 className="mb-2 text-lg font-semibold text-text-primary">
-        Welcome to AgentFlow
+      <h2 className="font-display mb-2 text-lg font-semibold text-white">
+        Welcome to AgentFlow 2.0
       </h2>
 
-      <p className="mb-6 max-w-sm font-mono text-xs leading-relaxed text-text-secondary">
-        AgentFlow orchestrates AI coding agents across multi-step
-        pipelines. Define tasks, assign models, set dependencies,
-        and let the system handle execution order and approvals.
+      <p className="mb-6 max-w-sm text-xs leading-relaxed text-zinc-400">
+        AgentFlow orchestrates autonomous AI coding agents across parallel
+        factories with isolated worktrees, hard verification gates, and self-healing loops.
       </p>
 
-      <div className="grid w-full max-w-sm grid-cols-3 gap-3">
+      <div className="grid w-full max-w-md grid-cols-3 gap-2.5">
         {[
-          { title: 'Pipelines', desc: 'Multi-stage task flows' },
-          { title: 'Agents', desc: 'Claude, Gemini, Codex' },
-          { title: 'Control', desc: 'Approve or auto-run' },
+          { title: 'Factories', desc: 'Parallel task waves' },
+          { title: 'Workforce', desc: 'Claude, Gemini, Codex' },
+          { title: 'Self-Heal', desc: 'Automated QA gates' },
         ].map((item) => (
           <div
             key={item.title}
-            className={cn(
-              'rounded-lg border border-border-primary bg-surface-2 p-3',
-              'text-center',
-            )}
+            className="rounded-xl border border-white/[0.08] bg-[#08090e] p-3 text-center"
           >
-            <div className="mb-1 font-mono text-[11px] font-semibold text-text-primary">
+            <div className="mb-1 font-mono text-[11px] font-semibold text-white">
               {item.title}
             </div>
-            <div className="font-mono text-[9px] text-text-muted">
+            <div className="font-mono text-[9.5px] text-zinc-500">
               {item.desc}
             </div>
           </div>
@@ -174,12 +151,12 @@ function ProviderStep({
             <div
               key={key}
               className={cn(
-                'flex items-center gap-3 rounded-lg border p-4 transition-colors',
+                'flex items-center gap-3 rounded-xl border p-3.5 transition-colors',
                 detecting
-                  ? 'border-border-primary bg-surface-2'
+                  ? 'border-white/[0.08] bg-[#08090e]'
                   : found
-                    ? 'border-accent-green/30 bg-accent-green-bg'
-                    : 'border-border-primary bg-surface-2',
+                    ? 'border-emerald-500/35 bg-emerald-500/[0.08]'
+                    : 'border-white/[0.08] bg-[#08090e]',
               )}
             >
               <div
@@ -324,10 +301,10 @@ function ConfigStep({
                 type="button"
                 onClick={() => onUpdate({ approval_mode: mode.id })}
                 className={cn(
-                  'flex-1 cursor-pointer rounded-lg border px-4 py-3 text-left transition-all',
+                  'flex-1 cursor-pointer rounded-xl border px-4 py-3 text-left transition-all',
                   formData.approval_mode === mode.id
-                    ? 'border-accent-orange bg-accent-orange-bg'
-                    : 'border-border-secondary bg-surface-2 hover:border-border-hover',
+                    ? 'border-amber-400/70 bg-amber-500/12 shadow-[0_0_20px_rgba(245,158,11,0.12)]'
+                    : 'border-white/[0.08] bg-[#08090e] hover:border-white/[0.2]',
                 )}
               >
                 <div className="flex items-center gap-2">
@@ -451,17 +428,18 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-0/95 backdrop-blur-sm">
+    <div className="reactor-void font-ui fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className={cn(
-          'w-full max-w-lg rounded-xl border border-border-primary',
-          'bg-surface-1 shadow-2xl animate-fade-in',
+          'animate-fade-in relative w-full max-w-lg overflow-hidden rounded-2xl border border-white/[0.1]',
+          'bg-[#040508]/98 shadow-[0_28px_90px_rgba(0,0,0,0.92)] backdrop-blur-2xl',
         )}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-border-primary px-6 py-4">
-          <span className="font-mono text-[11px] font-semibold tracking-wider text-text-muted uppercase">
-            Setup
+        <div className="relative flex items-center justify-between overflow-hidden border-b border-white/[0.07] bg-[#06070b] py-4 pr-6 pl-7">
+          <CardEdgeRail rgb={[16, 185, 129]} steady />
+          <span className="font-mono text-[10px] font-semibold tracking-[0.18em] text-zinc-400 uppercase">
+            Factory Setup
           </span>
           <StepIndicator current={step} />
         </div>
@@ -479,16 +457,16 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
 
         {/* Error */}
         {error && (
-          <div className="mx-6 mb-2 rounded border border-accent-red/30 bg-accent-red-bg px-4 py-2">
-            <span className="font-mono text-[11px] text-accent-red">{error}</span>
+          <div className="mx-6 mb-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5">
+            <span className="font-mono text-[11px] text-rose-300">{error}</span>
           </div>
         )}
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border-primary px-6 py-4">
+        <div className="flex items-center justify-between border-t border-white/[0.07] bg-[#06070b] px-6 py-3.5">
           <div>
             {step > 0 && (
-              <Button variant="ghost" onClick={goBack} disabled={submitting}>
+              <Button variant="ghost" size="sm" onClick={goBack} disabled={submitting}>
                 Back
               </Button>
             )}
@@ -497,6 +475,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
             {step < 2 ? (
               <Button
                 variant="primary"
+                size="sm"
                 onClick={goNext}
                 disabled={!canGoNext()}
               >
@@ -505,6 +484,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
             ) : (
               <Button
                 variant="primary"
+                size="sm"
                 onClick={handleComplete}
                 disabled={submitting}
               >

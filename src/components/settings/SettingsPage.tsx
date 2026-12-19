@@ -17,6 +17,7 @@ import {
 } from '@/components/ui';
 import { cn, toErrorMessage } from '@/lib/utils';
 import * as api from '@/lib/api';
+import { AutonomySettingsTab } from './AutonomySettingsTab';
 
 type McpTool = 'claude_code' | 'codex_cli' | 'gemini_cli';
 
@@ -137,12 +138,12 @@ function SettingRow({
   label: string;
 }): JSX.Element {
   return (
-    <div className="grid gap-2 border-b border-border-subtle py-3 last:border-b-0 md:grid-cols-[240px_minmax(0,1fr)] md:items-start md:gap-4">
+    <div className="grid gap-2 border-b border-white/[0.06] py-3.5 last:border-b-0 md:grid-cols-[240px_minmax(0,1fr)] md:items-start md:gap-4">
       <div>
-        <p className="font-mono text-[11px] font-semibold uppercase tracking-wide text-text-primary">
+        <p className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.12em] text-zinc-200">
           {label}
         </p>
-        {description && <p className="mt-1 text-[11px] leading-relaxed text-text-secondary">{description}</p>}
+        {description && <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">{description}</p>}
       </div>
       <div>{children}</div>
     </div>
@@ -204,14 +205,14 @@ function SecretInput({
 
   return (
     <div className="space-y-2">
-      <div className="rounded-md border border-border-secondary bg-surface-2 px-3 py-2">
+      <div className="rounded-lg border border-white/[0.08] bg-[#050609] px-3 py-2">
         {hasValue ? (
-          <div className="flex items-center gap-2 text-xs text-text-secondary">
-            <span className="inline-block h-2 w-2 rounded-full bg-accent-green" />
+          <div className="flex items-center gap-2 text-xs text-zinc-300">
+            <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />
             <span className="font-mono">{value}</span>
           </div>
         ) : (
-          <span className="text-xs text-text-muted">Not configured</span>
+          <span className="text-xs text-zinc-500">Not configured</span>
         )}
       </div>
 
@@ -417,7 +418,7 @@ function NotificationSection({
 
 function SettingsSkeleton(): JSX.Element {
   return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-6">
+    <div className="reactor-void flex-1 overflow-y-auto p-4 md:p-6">
       <div className="mx-auto max-w-[1120px] space-y-4">
         <Skeleton className="h-7 w-44" />
         <Skeleton className="h-10 w-96" />
@@ -441,7 +442,7 @@ export function SettingsPage(): JSX.Element {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'integrations' | 'notifications' | 'runtime'>('runtime');
+  const [activeTab, setActiveTab] = useState<'autonomy' | 'integrations' | 'notifications' | 'runtime'>('runtime');
   const [selectedMcpTool, setSelectedMcpTool] = useState<McpTool>('claude_code');
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
 
@@ -512,13 +513,19 @@ export function SettingsPage(): JSX.Element {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-6">
-      <div className="mx-auto max-w-[1120px] space-y-4">
-        <header className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+    <div className="reactor-void font-ui flex-1 overflow-y-auto p-4 md:p-6">
+      <div className="mx-auto max-w-[1120px] space-y-5">
+        <header className="flex flex-col gap-3 border-b border-white/[0.06] pb-5 md:flex-row md:items-center md:justify-between">
           <div>
-            <h2 className="text-2xl font-semibold text-text-primary">Settings</h2>
-            <p className="mt-1 text-sm text-text-secondary">
-              Runtime configuration, notifications, and MCP integration.
+            <div className="flex items-center gap-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />
+              <span className="font-mono text-[10px] tracking-[0.2em] text-zinc-500 uppercase">
+                Engine &amp; Protocol Config
+              </span>
+            </div>
+            <h2 className="font-display mt-1 text-xl font-semibold text-white">Settings</h2>
+            <p className="mt-1 text-xs text-zinc-400">
+              Runtime limits, notifications, hooks, and MCP integration.
             </p>
           </div>
 
@@ -548,6 +555,7 @@ export function SettingsPage(): JSX.Element {
         <Tabs onValueChange={(value) => setActiveTab(value as typeof activeTab)} value={activeTab}>
           <TabsList>
             <TabsTrigger value="runtime">Runtime</TabsTrigger>
+            <TabsTrigger value="autonomy">Autonomy &amp; Guardrails</TabsTrigger>
             <TabsTrigger value="notifications">Notifications</TabsTrigger>
             <TabsTrigger value="integrations">Integrations</TabsTrigger>
           </TabsList>
@@ -769,6 +777,10 @@ export function SettingsPage(): JSX.Element {
             </Card>
           </TabsContent>
 
+          <TabsContent className="mt-4 space-y-4" value="autonomy">
+            <AutonomySettingsTab settings={settings} updateField={updateField} />
+          </TabsContent>
+
           <TabsContent className="mt-4" value="notifications">
             <NotificationSection settings={settings} updateField={updateField} />
           </TabsContent>
@@ -782,21 +794,21 @@ export function SettingsPage(): JSX.Element {
                 </p>
               </CardHeader>
               <CardBody className="space-y-4">
-                <div className="grid gap-2 md:grid-cols-3">
+                <div className="grid gap-2.5 md:grid-cols-3">
                   {MCP_TOOLS.map((tool) => (
                     <button
                       className={cn(
-                        'rounded-md border px-3 py-2 text-left transition-colors',
+                        'cursor-pointer rounded-xl border px-3.5 py-2.5 text-left transition-all',
                         selectedMcpTool === tool.id
-                          ? 'border-accent-orange bg-accent-orange-bg'
-                          : 'border-border-secondary bg-surface-2 hover:border-border-hover',
+                          ? 'border-amber-400/65 bg-amber-500/12 shadow-[0_0_18px_rgba(245,158,11,0.12)]'
+                          : 'border-white/[0.08] bg-[#050609] hover:border-white/[0.22]',
                       )}
                       key={tool.id}
                       onClick={() => setSelectedMcpTool(tool.id)}
                       type="button"
                     >
-                      <p className="text-sm font-semibold text-text-primary">{tool.label}</p>
-                      <p className="font-mono text-[10px] text-text-muted">{tool.format.toUpperCase()}</p>
+                      <p className="font-display text-sm font-semibold text-white">{tool.label}</p>
+                      <p className="font-mono text-[10px] text-zinc-500">{tool.format.toUpperCase()}</p>
                     </button>
                   ))}
                 </div>
@@ -806,7 +818,7 @@ export function SettingsPage(): JSX.Element {
                   label="CLI Command"
                 >
                   <div className="space-y-2">
-                    <code className="block overflow-x-auto rounded-md border border-border-secondary bg-surface-2 px-3 py-2 font-mono text-[11px] text-text-secondary">
+                    <code className="block overflow-x-auto rounded-lg border border-white/[0.08] bg-[#040508] px-3 py-2.5 font-mono text-[11px] text-zinc-300">
                       {getMcpCliCommand(selectedMcpTool, projectRoot, port)}
                     </code>
                     <Button
@@ -828,7 +840,7 @@ export function SettingsPage(): JSX.Element {
                   label="Config Block"
                 >
                   <div className="space-y-2">
-                    <pre className="max-h-72 overflow-auto rounded-md border border-border-secondary bg-surface-2 p-3 font-mono text-[11px] text-text-secondary">
+                    <pre className="max-h-72 overflow-auto rounded-lg border border-white/[0.08] bg-[#040508] p-3 font-mono text-[11px] text-zinc-300">
                       {getMcpConfigString(selectedMcpTool, projectRoot, port)}
                     </pre>
                     <Button
@@ -851,7 +863,9 @@ export function SettingsPage(): JSX.Element {
       </div>
 
       <Modal
+        accentRgb={[244, 63, 94]}
         description="This enables dangerous flags (e.g. --dangerously-skip-permissions / --full-auto). Use only in trusted environments."
+        eyebrow="Security Policy Warning"
         footer={(
           <div className="flex justify-end gap-2">
             <Button onClick={() => setShowSkipConfirm(false)} size="sm" variant="ghost">
@@ -873,7 +887,7 @@ export function SettingsPage(): JSX.Element {
         open={showSkipConfirm}
         title="Security Warning"
       >
-        <p className="text-sm leading-relaxed text-text-secondary">
+        <p className="text-xs leading-relaxed text-zinc-300">
           Agents will be able to execute commands without requesting permission for each action.
           This may modify files, run external commands, and perform network operations automatically.
         </p>

@@ -13,6 +13,7 @@ import {
   Skeleton,
 } from '@/components/ui';
 import { ConfirmDialog } from '@/components/atoms/ConfirmDialog';
+import { CardEdgeRail } from '@/components/factory/StreamKineticGlyph';
 import { cn, toErrorMessage } from '@/lib/utils';
 import { AgentCard, type AgentMetrics } from './AgentCard';
 import { AgentEditModal } from './AgentEditModal';
@@ -38,13 +39,19 @@ function emptyMetrics(): AgentMetrics {
   };
 }
 
-function statCard(title: string, value: string, hint?: string): JSX.Element {
+function statCard(
+  title: string,
+  value: string,
+  hint?: string,
+  rgb: [number, number, number] = [16, 185, 129],
+): JSX.Element {
   return (
-    <Card variant="status-bordered">
+    <Card className="relative overflow-hidden pl-1.5">
+      <CardEdgeRail rgb={rgb} steady />
       <CardBody className="space-y-1">
-        <p className="font-mono text-[10px] uppercase tracking-wider text-text-muted">{title}</p>
-        <p className="font-mono text-xl font-semibold text-text-primary">{value}</p>
-        {hint && <p className="text-[11px] text-text-secondary">{hint}</p>}
+        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-zinc-500">{title}</p>
+        <p className="font-display text-2xl font-semibold text-white tabular-nums">{value}</p>
+        {hint && <p className="text-[11px] text-zinc-400">{hint}</p>}
       </CardBody>
     </Card>
   );
@@ -52,7 +59,7 @@ function statCard(title: string, value: string, hint?: string): JSX.Element {
 
 function AgentsPageSkeleton(): JSX.Element {
   return (
-    <div className="flex flex-1 overflow-y-auto bg-surface-0">
+    <div className="reactor-void flex flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[1380px] space-y-5 p-4 md:p-6">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div className="space-y-2">
@@ -189,7 +196,10 @@ export function AgentsPage(): JSX.Element {
       if (filter === 'idle') {
         return metrics.activeTaskCount === 0;
       }
-      return agent.defaultModel === filter;
+      return (
+        agent.defaultModel === filter
+        || agent.defaultModel.startsWith(`${filter}:`)
+      );
     });
   }, [agents, filter, metricsByAgentId, search]);
 
@@ -233,7 +243,7 @@ export function AgentsPage(): JSX.Element {
 
       const newName = `Crew-${agents.length + 1}`;
       const created = await addAgent({
-        defaultModel: 'claude',
+        defaultModel: 'claude:sonnet',
         icon,
         title: '',
         avatarSeed: newName,
@@ -250,13 +260,25 @@ export function AgentsPage(): JSX.Element {
     }
   };
 
-  const handleSave = async (id: string, draft: { defaultModel: ModelKey; icon: string; title: string; avatarSeed: string; name: string; prompt: string }) => {
+  const handleSave = async (
+    id: string,
+    draft: {
+      defaultModel: ModelKey;
+      escalationModel: ModelKey | null;
+      icon: string;
+      title: string;
+      avatarSeed: string;
+      name: string;
+      prompt: string;
+    },
+  ) => {
     setSaving(true);
     setNotice(null);
 
     try {
       await updateAgent(id, {
         defaultModel: draft.defaultModel,
+        escalationModel: draft.escalationModel,
         icon: draft.icon,
         title: draft.title,
         avatarSeed: draft.avatarSeed,
@@ -300,13 +322,19 @@ export function AgentsPage(): JSX.Element {
   };
 
   return (
-    <div className="flex flex-1 overflow-y-auto bg-surface-0">
+    <div className="reactor-void font-ui flex flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[1380px] space-y-5 p-4 md:p-6">
-        <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <header className="flex flex-col gap-4 border-b border-white/[0.06] pb-5 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <h2 className="text-2xl font-semibold text-text-primary">Crew</h2>
-            <p className="mt-1 text-sm text-text-secondary">
-              Your AI crew members. Assign roles, avatars, and system prompts.
+            <div className="flex items-center gap-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shadow-[0_0_8px_#f59e0b]" />
+              <span className="font-mono text-[10px] tracking-[0.2em] text-zinc-500 uppercase">
+                Autonomous Workforce
+              </span>
+            </div>
+            <h2 className="font-display mt-1 text-xl font-semibold text-white">Crew</h2>
+            <p className="mt-1 text-xs text-zinc-400">
+              Your autonomous AI specialists. Assign roles, escalation models, and system prompts.
             </p>
           </div>
 
@@ -326,10 +354,10 @@ export function AgentsPage(): JSX.Element {
         {notice && (
           <div
             className={cn(
-              'rounded-md border px-3 py-2 text-sm',
+              'rounded-xl border px-3.5 py-2 text-xs font-mono',
               notice.tone === 'error'
-                ? 'border-accent-red/40 bg-accent-red-bg text-accent-red'
-                : 'border-accent-green/40 bg-accent-green-bg text-accent-green',
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
             )}
             role="status"
           >
@@ -338,10 +366,10 @@ export function AgentsPage(): JSX.Element {
         )}
 
         <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {statCard('Total Crew', stats.totalAgents.toString(), `${stats.taskTotal} assigned tasks`)}
-          {statCard('Active Now', stats.activeNow.toString(), 'Running or awaiting approval')}
-          {statCard('Tasks Completed', stats.completedTotal.toLocaleString(), 'Across all pipelines')}
-          {statCard('Error Rate', `${stats.errorRate.toFixed(1)}%`, 'Blocked / failed / rejected')}
+          {statCard('Total Crew', stats.totalAgents.toString(), `${stats.taskTotal} assigned tasks`, [245, 158, 11])}
+          {statCard('Active Now', stats.activeNow.toString(), 'Running or awaiting approval', [16, 185, 129])}
+          {statCard('Tasks Completed', stats.completedTotal.toLocaleString(), 'Across all factories', [56, 189, 248])}
+          {statCard('Error Rate', `${stats.errorRate.toFixed(1)}%`, 'Blocked / failed / rejected', [244, 63, 94])}
         </section>
 
         <Card>
@@ -372,18 +400,28 @@ export function AgentsPage(): JSX.Element {
               <EmptyState
                 action={<Button onClick={handleCreate}>Add Crew Member</Button>}
                 description="Add your first crew member and assign a role."
-                icon={<span className="text-xl">🤖</span>}
+                icon={
+                  <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 20 20">
+                    <circle cx="10" cy="7" r="3" />
+                    <path d="M4.5 16.5a5.5 5.5 0 0 1 11 0" />
+                  </svg>
+                }
                 title="No crew members yet"
               />
             ) : filteredAgents.length === 0 ? (
               <EmptyState
                 description="No crew members match the current search and filter."
-                icon={<span className="text-xl">🔎</span>}
+                icon={
+                  <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 20 20">
+                    <circle cx="9" cy="9" r="5" />
+                    <path d="M16 16l-3.4-3.4" />
+                  </svg>
+                }
                 title="No matches"
               />
             ) : (
               <>
-                <div className="hidden border-b border-border-primary px-4 py-2 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:gap-3">
+                <div className="hidden border-b border-white/[0.06] px-4 py-2.5 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1fr)_auto] md:gap-3">
                   <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">Crew Member</span>
                   <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">Status</span>
                   <span className="font-mono text-[10px] uppercase tracking-wide text-text-muted">Model</span>

@@ -28,11 +28,11 @@ const TYPE_TONE: Record<LogType, 'accent' | 'error' | 'info' | 'success' | 'warn
 };
 
 const ROW_STYLE: Record<LogType, string> = {
-  error: 'border-l-accent-red/70 bg-accent-red-bg/40',
-  info: 'border-l-accent-blue/60 bg-surface-1',
-  model: 'border-l-accent-orange/70 bg-accent-orange-bg/30',
-  success: 'border-l-accent-green/70 bg-accent-green-bg/35',
-  warning: 'border-l-accent-amber/70 bg-accent-amber-bg/35',
+  error: 'border-l-rose-500/80 bg-rose-500/[0.07]',
+  info: 'border-l-sky-400/70 bg-[#08090e]',
+  model: 'border-l-amber-400/80 bg-amber-500/[0.06]',
+  success: 'border-l-emerald-400/80 bg-emerald-500/[0.06]',
+  warning: 'border-l-amber-400/80 bg-amber-500/[0.07]',
 };
 
 const PAGE_SIZE = 100;
@@ -139,11 +139,12 @@ export function LogPanel({ logs, onClose }: LogPanelProps): JSX.Element {
   };
 
   return (
-    <div className="animate-fade-in shrink-0 border-t border-border-primary bg-surface-0">
-      <div className="flex flex-col gap-2 border-b border-border-subtle px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="space-y-1">
+    <div className="animate-fade-in font-ui relative z-30 shrink-0 border-t border-white/[0.09] bg-[#040508]/98 shadow-[0_-16px_48px_rgba(0,0,0,0.85)] backdrop-blur-2xl">
+      <div className="flex flex-col gap-2 border-b border-white/[0.07] bg-[#06070b] px-5 py-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
-            <span className="font-mono text-[11px] font-semibold tracking-wider text-text-primary uppercase">
+            <span className="h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
+            <span className="font-mono text-[10.5px] font-semibold tracking-[0.16em] text-zinc-200 uppercase">
               Activity Log
             </span>
             <Badge size="sm" tone="neutral">
@@ -153,7 +154,7 @@ export function LogPanel({ logs, onClose }: LogPanelProps): JSX.Element {
           <div className="flex flex-wrap gap-1">
             {LOG_FILTERS.map((item) => (
               <Button
-                className="h-6 px-2 text-[10px]"
+                className="h-6 rounded-full px-2.5 text-[10px]"
                 key={item.value}
                 onClick={() => setFilter(item.value)}
                 size="sm"
@@ -183,16 +184,16 @@ export function LogPanel({ logs, onClose }: LogPanelProps): JSX.Element {
           >
             Clear
           </Button>
-          <Button onClick={onClose} size="sm" variant="ghost">
+          <Button onClick={onClose} size="sm" variant="secondary">
             Hide
           </Button>
         </div>
       </div>
 
-      <div className="max-h-[280px] overflow-y-auto px-4 py-3" ref={scrollRef}>
+      <div className="h-[220px] overflow-y-auto px-5 py-2.5" ref={scrollRef}>
         {filteredLogs.length === 0 ? (
-          <div className="rounded-md border border-dashed border-border-secondary bg-surface-1/50 px-4 py-6 text-center">
-            <p className="font-mono text-xs text-text-secondary">No logs match the current filter.</p>
+          <div className="rounded-xl border border-dashed border-white/[0.09] bg-[#06070b] px-4 py-6 text-center">
+            <p className="font-mono text-xs text-zinc-400">No logs match the current filter.</p>
           </div>
         ) : (
           <div className="space-y-1.5 font-mono text-[11px]">
@@ -213,7 +214,7 @@ export function LogPanel({ logs, onClose }: LogPanelProps): JSX.Element {
               return (
                 <div
                   className={cn(
-                    'flex items-start gap-2 rounded-md border border-border-subtle border-l-2 px-2.5 py-2',
+                    'flex items-start gap-2.5 rounded-lg border border-white/[0.06] border-l-2 px-3 py-2',
                     ROW_STYLE[log.type],
                   )}
                   key={log.id}

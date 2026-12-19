@@ -5,6 +5,7 @@ import type { Pipeline } from '@/types';
 import { Field } from '@/components/atoms/Field';
 import { Button } from '@/components/atoms/Button';
 import { DirectoryPicker } from '@/components/atoms/DirectoryPicker';
+import { Modal } from '@/components/ui';
 import * as api from '@/lib/api';
 
 /* ─── Markdown Textarea with Preview Toggle ─── */
@@ -29,26 +30,26 @@ function MarkdownField({
       <div className="space-y-1">
         <div className="flex items-center justify-end gap-1">
           <button
-            className={`rounded px-2 py-0.5 font-mono text-[9px] transition-colors ${!preview ? 'bg-surface-3 text-text-primary' : 'text-text-dim hover:text-text-secondary'}`}
+            className={`rounded-full px-2.5 py-0.5 font-mono text-[9px] transition-colors ${!preview ? 'bg-white/[0.12] text-white' : 'text-zinc-500 hover:text-zinc-300'}`}
             onClick={() => setPreview(false)}
           >
             Edit
           </button>
           <button
-            className={`rounded px-2 py-0.5 font-mono text-[9px] transition-colors ${preview ? 'bg-surface-3 text-text-primary' : 'text-text-dim hover:text-text-secondary'}`}
+            className={`rounded-full px-2.5 py-0.5 font-mono text-[9px] transition-colors ${preview ? 'bg-white/[0.12] text-white' : 'text-zinc-500 hover:text-zinc-300'}`}
             onClick={() => setPreview(true)}
           >
             Preview
           </button>
         </div>
         {preview ? (
-          <div className="min-h-[100px] rounded border border-border-secondary bg-surface-2 p-3">
+          <div className="min-h-[100px] rounded-xl border border-white/[0.08] bg-[#08090e] p-3">
             {value.trim() ? (
-              <div className="prose-invert prose-sm max-w-none font-mono text-[11px] leading-relaxed text-text-secondary [&_pre]:rounded-md [&_pre]:bg-surface-1 [&_pre]:p-2 [&_code]:text-accent-orange [&_h1]:text-sm [&_h2]:text-xs [&_a]:text-accent-blue">
+              <div className="prose-invert prose-sm max-w-none font-mono text-[11px] leading-relaxed text-zinc-300 [&_pre]:rounded-md [&_pre]:bg-black/60 [&_pre]:p-2 [&_code]:text-amber-300 [&_h1]:text-sm [&_h2]:text-xs [&_a]:text-sky-400">
                 <ReactMarkdown remarkPlugins={[remarkGfm]}>{value}</ReactMarkdown>
               </div>
             ) : (
-              <p className="font-mono text-[11px] text-text-dim italic">No content</p>
+              <p className="font-mono text-[11px] text-zinc-500 italic">No content</p>
             )}
           </div>
         ) : (
@@ -57,7 +58,7 @@ function MarkdownField({
             onChange={(e) => onChange(e.target.value)}
             placeholder={placeholder}
             rows={rows}
-            className="w-full resize-y rounded border border-border-secondary bg-surface-2 px-3 py-2 font-mono text-[11px] leading-relaxed text-text-primary placeholder:text-text-dim outline-none focus:border-accent-orange"
+            className="w-full resize-y rounded-xl border border-white/[0.1] bg-[#08090e] px-3 py-2 font-mono text-[11px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-amber-400/60"
           />
         )}
       </div>
@@ -156,27 +157,35 @@ export function PipelineSettingsDrawer({ pipeline, onClose, onUpdated, onDelete 
   ]);
 
   return (
-    <div className="flex w-[520px] shrink-0 flex-col border-l border-border-primary bg-surface-0">
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-border-primary px-5 py-3">
-        <span className="font-sans text-sm font-semibold text-text-primary">
-          Pipeline Settings
-        </span>
-        <button
-          onClick={onClose}
-          className="text-text-dim transition-colors hover:text-text-secondary"
-        >
-          &times;
-        </button>
-      </div>
-
-      {/* Content */}
-      <div className="flex-1 overflow-y-auto p-5">
+    <Modal
+      accentRgb={[245, 158, 11]}
+      className="max-w-[700px]"
+      description="Configure working directory, default code line, description, and agent rules."
+      eyebrow="Factory Configuration"
+      footer={
+        <div className="flex items-center justify-end gap-2">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            onClick={handleSave}
+            disabled={!hasChanges || saving || !normalizedName || !normalizedWorkingDir}
+          >
+            {saving ? 'Saving...' : 'Save Changes'}
+          </Button>
+        </div>
+      }
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      open
+      title="Factory Settings"
+    >
+      <div>
         <Field label="Name">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="w-full rounded border border-border-secondary bg-surface-2 px-3 py-2.5 font-mono text-xs text-text-primary placeholder:text-text-dim outline-none focus:border-accent-orange"
+            className="w-full rounded-lg border border-white/[0.1] bg-[#08090e] px-3 py-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-amber-400/60"
           />
         </Field>
 
@@ -186,7 +195,7 @@ export function PipelineSettingsDrawer({ pipeline, onClose, onUpdated, onDelete 
             onChange={setWorkingDir}
             placeholder="Select project directory"
           />
-          <div className="mt-1 font-mono text-[9px] text-text-dim">
+          <div className="mt-1 font-mono text-[9px] text-zinc-500">
             All tasks will execute in this directory.
           </div>
         </Field>
@@ -196,14 +205,14 @@ export function PipelineSettingsDrawer({ pipeline, onClose, onUpdated, onDelete 
             value={gitBranch}
             onChange={(e) => setGitBranch(e.target.value)}
             placeholder="main"
-            className="w-full rounded border border-border-secondary bg-surface-2 px-3 py-2.5 font-mono text-xs text-text-primary placeholder:text-text-dim outline-none focus:border-accent-orange"
+            className="w-full rounded-lg border border-white/[0.1] bg-[#08090e] px-3 py-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-amber-400/60"
           />
-          <div className="mt-1 font-mono text-[9px] text-text-dim">
+          <div className="mt-1 font-mono text-[9px] text-zinc-500">
             New isolated workspaces start from this branch when the task does
             not continue another code line. Leave it empty to auto-try
-            <span className="text-text-secondary"> main </span>
+            <span className="text-zinc-300"> main </span>
             and then
-            <span className="text-text-secondary"> master</span>.
+            <span className="text-zinc-300"> master</span>.
           </div>
         </Field>
 
@@ -224,38 +233,26 @@ export function PipelineSettingsDrawer({ pipeline, onClose, onUpdated, onDelete 
         />
 
         {error && (
-          <div className="mb-3 rounded border border-accent-red/30 bg-accent-red/10 px-3 py-2 font-mono text-[10px] text-accent-red">
+          <div className="mb-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 font-mono text-[10px] text-rose-300">
             {error}
           </div>
         )}
 
         {/* Danger Zone */}
-        <div className="mt-6 rounded border border-accent-red/20 bg-accent-red/5 p-4">
-          <h3 className="font-mono text-[11px] font-semibold text-accent-red">Danger Zone</h3>
-          <p className="mt-1 font-mono text-[10px] text-text-dim">
-            Permanently delete this pipeline and all its tasks.
+        <div className="mt-6 rounded-xl border border-rose-500/25 bg-rose-500/[0.06] p-4">
+          <h3 className="font-mono text-[11px] font-semibold text-rose-300">Danger Zone</h3>
+          <p className="mt-1 font-mono text-[10px] text-zinc-400">
+            Permanently delete this factory and all its tasks.
           </p>
           <Button
             variant="danger"
             onClick={onDelete}
             className="mt-3"
           >
-            Delete Pipeline
+            Delete Factory
           </Button>
         </div>
       </div>
-
-      {/* Footer */}
-      <div className="flex items-center justify-end gap-2 border-t border-border-primary px-5 py-3">
-        <Button onClick={onClose}>Cancel</Button>
-        <Button
-          variant="primary"
-          onClick={handleSave}
-          disabled={!hasChanges || saving || !normalizedName || !normalizedWorkingDir}
-        >
-          {saving ? 'Saving...' : 'Save Changes'}
-        </Button>
-      </div>
-    </div>
+    </Modal>
   );
 }

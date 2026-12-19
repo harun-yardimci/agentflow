@@ -1,18 +1,41 @@
 import type {
   Agent,
   Attachment,
+  AttentionItem,
+  AutonomyMode,
+  BlackboardEntry,
   BreakdownPlan,
+  BudgetStatus,
+  ClarificationQuestion,
   ControlRequest,
   ConversationMessage,
   DependencyCondition,
+  DirectiveResult,
   ExecutionRun,
+  FactoryBlueprint,
+  GateArtifact,
+  GateRunRecord,
+  GateType,
+  GuardrailPolicy,
   LogEntry,
+  MergeTrainResult,
   Pipeline,
+  PipelineContract,
   PipelineStage,
+  PlaybookCategory,
+  PlaybookEntry,
+  PolicyAction,
+  PolicyCategory,
+  PreviewSession,
   Routine,
+  SandboxStatus,
   Task,
+  TaskCheckpoint,
   TaskCycle,
   UsageAnalytics,
+  VerificationGate,
+  VerificationSummary,
+  WebhookDelivery,
 } from '@/types';
 
 export interface RoutineInput {
@@ -68,7 +91,22 @@ export const createPipeline = (data: {
   tasks?: { name: string; agentId: string; model: string; approval: string; stage: number; dependsOn: string[]; input: string }[];
 }) =>
   request<Pipeline>('/pipelines', { method: 'POST', body: JSON.stringify(data) });
-export const updatePipeline = (id: string, data: { name?: string; status?: string; description?: string; rules?: string; enabledAgents?: string[]; workingDir?: string; gitBranch?: string | null }) =>
+export const updatePipeline = (
+  id: string,
+  data: {
+    name?: string;
+    status?: string;
+    description?: string;
+    rules?: string;
+    enabledAgents?: string[];
+    workingDir?: string;
+    gitBranch?: string | null;
+    autonomyMode?: AutonomyMode;
+    budgetCapUsd?: number | null;
+    blueprintId?: string | null;
+    integrationBranch?: string | null;
+  },
+) =>
   request<Pipeline>(`/pipelines/${id}`, { method: 'PUT', body: JSON.stringify(data) });
 export const deletePipeline = (id: string) =>
   request<{ deleted: boolean }>(`/pipelines/${id}`, { method: 'DELETE' });
@@ -709,3 +747,303 @@ export const saveBreakdownDraft = (pipelineId: string, data: {
 
 export const deleteBreakdownDraft = (pipelineId: string) =>
   request<{ deleted: boolean }>(`/pipelines/${pipelineId}/breakdown-draft`, { method: 'DELETE' });
+
+// ─── AgentFlow 2.0 Autonomous Factory APIs ───
+
+export const fetchAttentionInbox = () =>
+  request<{ count: number; items: AttentionItem[] }>('/attention');
+
+export const fetchPipelineGates = (pipelineId: string) =>
+  request<VerificationGate[]>(`/pipelines/${pipelineId}/gates`);
+
+export const createPipelineGate = (
+  pipelineId: string,
+  data: {
+    name: string;
+    gateType: GateType;
+    command?: string;
+    stageIndex?: number | null;
+    taskId?: string | null;
+    required?: boolean;
+    timeoutMs?: number;
+  },
+) =>
+  request<VerificationGate>(`/pipelines/${pipelineId}/gates`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+
+export const deletePipelineGate = (gateId: string) =>
+  request<{ deleted: boolean }>(`/gates/${gateId}`, { method: 'DELETE' });
+
+export const fetchTaskGateRuns = (taskId: string) =>
+  request<GateRunRecord[]>(`/tasks/${taskId}/gate-runs`);
+
+export const verifyTaskNow = (taskId: string) =>
+  request<VerificationSummary>(`/tasks/${taskId}/verify`, { method: 'POST' });
+
+export const fetchPipelineBudget = (pipelineId: string) =>
+  request<BudgetStatus>(`/pipelines/${pipelineId}/budget`);
+
+export const fetchBlueprints = () =>
+  request<FactoryBlueprint[]>('/blueprints');
+
+export const createFactoryBlueprint = (data: {
+  name: string;
+  description?: string;
+  category?: string;
+  autonomyMode?: AutonomyMode;
+  defaultBudgetUsd?: number | null;
+  config: FactoryBlueprint['config'];
+}) =>
+  request<FactoryBlueprint>('/blueprints', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+
+export const deleteFactoryBlueprint = (id: string) =>
+  request<{ deleted: true }>(`/blueprints/${id}`, { method: 'DELETE' });
+
+export interface BootstrapFactoryRequest {
+  name: string;
+  intent: string;
+  blueprintId: string;
+  createNew: boolean;
+  parentDir?: string;
+  workingDir?: string;
+  slug?: string;
+  autonomyMode?: AutonomyMode;
+  budgetCapUsd?: number | null;
+  rules?: string;
+  synthesizeTasks?: boolean;
+  autoStart?: boolean;
+  extraCommandGates?: Array<{ name: string; command: string; stageIndex?: number | null }>;
+}
+
+export const bootstrapFactory = (data: BootstrapFactoryRequest) =>
+  request<{
+    pipeline: Pipeline;
+    contract: PipelineContract;
+    workingDir: string;
+    integrationBranch: string;
+    runResult: { started: string[]; pending: string[]; blocked?: string } | null;
+  }>('/factory/bootstrap', { method: 'POST', body: JSON.stringify(data) });
+
+export const clarifyFactoryIntent = (intent: string, blueprintId?: string | null) =>
+  request<{ questions: ClarificationQuestion[] }>('/factory/clarify', {
+    method: 'POST',
+    body: JSON.stringify({ intent, blueprintId }),
+  });
+
+export const fetchFactoryContract = (pipelineId: string) =>
+  request<PipelineContract | null>(`/factory/${pipelineId}/contract`);
+
+export const saveFactoryContract = (
+  pipelineId: string,
+  data: {
+    specMarkdown?: string;
+    acceptanceCriteria?: string[];
+    clarifications?: ClarificationQuestion[];
+  },
+) =>
+  request<PipelineContract>(`/factory/${pipelineId}/contract`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+
+export const freezeFactoryContract = (
+  pipelineId: string,
+  data: {
+    specMarkdown?: string;
+    acceptanceCriteria?: string[];
+    clarifications?: ClarificationQuestion[];
+  },
+) =>
+  request<PipelineContract>(`/factory/${pipelineId}/contract/freeze`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+
+export const synthesizeFactoryPlan = (pipelineId: string, data?: { intent?: string; autoStart?: boolean }) =>
+  request<{ createdIds: string[]; pipeline: Pipeline }>(`/factory/${pipelineId}/synthesize-plan`, {
+    method: 'POST',
+    body: JSON.stringify(data ?? {}),
+  });
+
+export const generateAutonomousFactoryPlan = (
+  pipelineId: string,
+  data?: {
+    intent?: string;
+    model?: string;
+    replaceExistingTasks?: boolean;
+    freezeSpec?: boolean;
+    autoStart?: boolean;
+  },
+) =>
+  request<{
+    source: 'ai_architect' | 'blueprint_fallback';
+    fallbackReason?: string;
+    contract: PipelineContract;
+    createdIds: string[];
+    addedGateCount: number;
+    pipeline: Pipeline;
+  }>(`/factory/${pipelineId}/ai-plan`, {
+    method: 'POST',
+    body: JSON.stringify(data ?? {}),
+  });
+
+export const runFactoryMergeTrain = (pipelineId: string, stage?: number) =>
+  request<MergeTrainResult>(`/factory/${pipelineId}/merge-train`, {
+    method: 'POST',
+    body: JSON.stringify(stage !== undefined ? { stage } : {}),
+  });
+
+export const deliverFactoryPr = (pipelineId: string, data?: { title?: string; body?: string; draft?: boolean }) =>
+  request<{ ok: true; prUrl: string; branch: string }>(`/factory/${pipelineId}/deliver`, {
+    method: 'POST',
+    body: JSON.stringify(data ?? {}),
+  });
+
+export const sendDirectorDirective = (pipelineId: string, directive: string, autoStart = true) =>
+  request<DirectiveResult>(`/factory/${pipelineId}/directive`, {
+    method: 'POST',
+    body: JSON.stringify({ directive, autoStart }),
+  });
+
+export const fetchBlackboard = (pipelineId: string, category?: string) => {
+  const qs = category ? `?category=${encodeURIComponent(category)}` : '';
+  return request<BlackboardEntry[]>(`/factory/${pipelineId}/blackboard${qs}`);
+};
+
+export const postBlackboard = (
+  pipelineId: string,
+  data: { key: string; value: string; category?: string },
+) =>
+  request<BlackboardEntry>(`/factory/${pipelineId}/blackboard`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+
+export const fetchPreviewStatus = (pipelineId: string) =>
+  request<PreviewSession | null>(`/factory/${pipelineId}/preview`);
+
+export const startFactoryPreview = (pipelineId: string, command?: string) =>
+  request<PreviewSession>(`/factory/${pipelineId}/preview/start`, {
+    method: 'POST',
+    body: JSON.stringify(command ? { command } : {}),
+  });
+
+export const stopFactoryPreview = (pipelineId: string) =>
+  request<{ stopped: boolean }>(`/factory/${pipelineId}/preview/stop`, { method: 'POST' });
+
+// ─── AgentFlow 2.2: Playbooks, Guardrail Policies, Checkpoints, QA Artifacts, Sandbox, Webhooks ───
+
+export const fetchPlaybooks = (category?: string) => {
+  const qs = category ? `?category=${encodeURIComponent(category)}` : '';
+  return request<PlaybookEntry[]>(`/playbooks${qs}`);
+};
+
+export const createPlaybook = (data: {
+  title: string;
+  category?: PlaybookCategory;
+  triggerPattern?: string;
+  guidance: string;
+  confidence?: number;
+}) =>
+  request<PlaybookEntry>('/playbooks', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+
+export const updatePlaybook = (
+  id: string,
+  patch: Partial<{
+    title: string;
+    category: PlaybookCategory;
+    triggerPattern: string;
+    guidance: string;
+    confidence: number;
+    enabled: boolean;
+  }>,
+) =>
+  request<PlaybookEntry>(`/playbooks/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+
+export const deletePlaybook = (id: string) =>
+  request<{ deleted: true }>(`/playbooks/${id}`, { method: 'DELETE' });
+
+export const fetchGuardrailPolicies = () =>
+  request<GuardrailPolicy[]>('/policies');
+
+export const createGuardrailPolicy = (data: {
+  name: string;
+  category: PolicyCategory;
+  pattern: string;
+  action: PolicyAction;
+  description?: string;
+}) =>
+  request<GuardrailPolicy>('/policies', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+
+export const updateGuardrailPolicy = (
+  id: string,
+  patch: Partial<{
+    name: string;
+    category: PolicyCategory;
+    pattern: string;
+    action: PolicyAction;
+    description: string;
+    enabled: boolean;
+  }>,
+) =>
+  request<GuardrailPolicy>(`/policies/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+
+export const deleteGuardrailPolicy = (id: string) =>
+  request<{ deleted: true }>(`/policies/${id}`, { method: 'DELETE' });
+
+export const fetchTaskCheckpoints = (taskId: string) =>
+  request<TaskCheckpoint[]>(`/tasks/${taskId}/checkpoints`);
+
+export const createTaskCheckpoint = (taskId: string, label?: string) =>
+  request<TaskCheckpoint>(`/tasks/${taskId}/checkpoints`, {
+    method: 'POST',
+    body: JSON.stringify(label ? { label } : {}),
+  });
+
+export const rollbackTaskCheckpoint = (taskId: string, checkpointId: string) =>
+  request<{ ok: true; checkpoint: TaskCheckpoint; gitSha: string }>(
+    `/tasks/${taskId}/checkpoints/${checkpointId}/rollback`,
+    { method: 'POST' },
+  );
+
+export const forkTaskCheckpoint = (
+  taskId: string,
+  checkpointId: string,
+  data: { directive: string; autoStart?: boolean },
+) =>
+  request<{ ok: true; forkedTaskId: string; branchName: string; checkpoint: TaskCheckpoint }>(
+    `/tasks/${taskId}/checkpoints/${checkpointId}/fork`,
+    {
+      method: 'POST',
+      body: JSON.stringify(data),
+    },
+  );
+
+export const fetchTaskGateArtifacts = (taskId: string) =>
+  request<GateArtifact[]>(`/tasks/${taskId}/gate-artifacts`);
+
+export const getGateArtifactUrl = (artifactId: string) =>
+  `${BASE}/gate-artifacts/${artifactId}/raw`;
+
+export const fetchSandboxStatus = (refresh = false) =>
+  request<SandboxStatus>(`/sandbox/status${refresh ? '?refresh=true' : ''}`);
+
+export const fetchWebhookDeliveries = () =>
+  request<WebhookDelivery[]>('/webhooks/deliveries');
