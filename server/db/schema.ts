@@ -1168,6 +1168,69 @@ export function createTables(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_created ON webhook_deliveries(created_at DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_deliveries_dedup ON webhook_deliveries(source, delivery_id) WHERE delivery_id IS NOT NULL;
+
+    -- AgentFlow 3.0: Durable Execution Queue, Empirical Model Outcomes, Dynamic Replan History & Eval Runs
+    CREATE TABLE IF NOT EXISTS durable_queue (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      task_name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      priority INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      lease_owner TEXT,
+      leased_at TEXT,
+      heartbeat_at TEXT,
+      available_at TEXT NOT NULL,
+      last_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_durable_queue_status ON durable_queue(status, available_at);
+    CREATE INDEX IF NOT EXISTS idx_durable_queue_task ON durable_queue(task_id, status);
+
+    CREATE TABLE IF NOT EXISTS model_outcomes (
+      id TEXT PRIMARY KEY,
+      pipeline_id TEXT REFERENCES pipelines(id) ON DELETE SET NULL,
+      task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      tier TEXT NOT NULL DEFAULT 'balanced',
+      task_category TEXT NOT NULL DEFAULT 'general',
+      outcome TEXT NOT NULL,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      cost_usd REAL NOT NULL DEFAULT 0,
+      tokens INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_model_outcomes_model ON model_outcomes(model, created_at);
+    CREATE INDEX IF NOT EXISTS idx_model_outcomes_provider ON model_outcomes(provider, outcome, created_at);
+
+    CREATE TABLE IF NOT EXISTS replan_history (
+      id TEXT PRIMARY KEY,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      stage_index INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT 'heuristic',
+      summary TEXT NOT NULL DEFAULT '',
+      mutations_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_replan_history_pipeline ON replan_history(pipeline_id, stage_index);
+
+    CREATE TABLE IF NOT EXISTS eval_runs (
+      id TEXT PRIMARY KEY,
+      suite_name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'completed',
+      total_cases INTEGER NOT NULL DEFAULT 0,
+      passed_cases INTEGER NOT NULL DEFAULT 0,
+      pass_at_1 REAL NOT NULL DEFAULT 0,
+      avg_duration_ms INTEGER NOT NULL DEFAULT 0,
+      total_cost_usd REAL NOT NULL DEFAULT 0,
+      summary_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_eval_runs_created ON eval_runs(created_at DESC);
   `);
 
   // Migration: backfill task_cycles and execution_runs.cycle_id for older data.

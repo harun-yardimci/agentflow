@@ -48,9 +48,21 @@ import {
   formatPlaybooksForPrompt,
 } from '../services/playbook-service.js';
 import { captureTaskCheckpoint } from '../services/checkpoint-service.js';
-import { evaluateTaskPolicy } from '../safety/policy-engine.js';
-import { selectAdaptiveModel } from './model-router.js';
-import { upsertBlackboardEntry } from './director-service.js';
+import {
+  evaluateTaskPolicy,
+  inspectStreamedToolLine,
+  type PolicyMatch,
+} from '../safety/policy-engine.js';
+import { auditTaskScope } from './scope-guard.js';
+import {
+  isCrossProviderFailoverEnabled,
+  recordModelOutcome,
+  selectAdaptiveModel,
+  selectFailoverModel,
+} from './model-router.js';
+import { searchBlackboardSemantic, upsertBlackboardEntry } from './director-service.js';
+import { runWaveDynamicReplan } from './dynamic-replanner.js';
+import { buildRepoMapSliceForTask } from '../services/repo-map-service.js';
 import { runPreTaskHook, runPostTaskHook } from './task-hooks.js';
 import { parseCliOutput } from '../executor/output-parser.js';
 import { detectRateLimit, type RateLimitInfo } from './rate-limit-detector.js';
@@ -207,7 +219,8 @@ function assembleInput(
   }
 
   // 2. Pipeline rules & constraints
-  const pipeline = db.prepare('SELECT rules FROM pipelines WHERE id = ?').get(task.pipeline_id) as { rules: string | null } | undefined;
+  const pipeline = db.prepare('SELECT rules, working_dir FROM pipelines WHERE id = ?')
+    .get(task.pipeline_id) as { rules: string | null; working_dir?: string | null } | undefined;
   if (pipeline?.rules?.trim()) {
     parts.push(`## Rules & Constraints\n${pipeline.rules.trim()}`);
   }
@@ -274,9 +287,8 @@ function assembleInput(
   }
 
   try {
-    const blackboardRows = db.prepare(
-      'SELECT category, key, value FROM blackboard_entries WHERE pipeline_id = ? ORDER BY updated_at DESC LIMIT 15',
-    ).all(task.pipeline_id) as { category: string; key: string; value: string }[];
+    const bbQuery = [task.name, task.input, task.owned_paths_json ?? ''].join('\n');
+    const blackboardRows = searchBlackboardSemantic(task.pipeline_id, bbQuery, 15);
 
     if (blackboardRows.length > 0) {
       const bbText = blackboardRows
@@ -304,6 +316,35 @@ function assembleInput(
       '## Shared Blackboard Protocol\nIf you establish key API contracts, ports, schemas, or architectural decisions that downstream agents need, emit:\n`[BLACKBOARD key="short_key" category="contract"]Concise value[/BLACKBOARD]`',
     );
   } catch { /* ignore if absent */ }
+
+  // 2c-ii. AgentFlow 3.0: Live AST/Symbol Repo-Map slice for this task
+  try {
+    const repoDir = task.worktree_path && existsSync(task.worktree_path)
+      ? task.worktree_path
+      : pipeline?.working_dir && existsSync(pipeline.working_dir)
+        ? pipeline.working_dir
+        : '';
+    if (repoDir) {
+      let ownedList: string[] = [];
+      if (task.owned_paths_json) {
+        try {
+          const parsed = JSON.parse(task.owned_paths_json) as unknown;
+          if (Array.isArray(parsed)) {
+            ownedList = parsed.filter((p): p is string => typeof p === 'string');
+          }
+        } catch { /* ignore */ }
+      }
+      const repoSlice = buildRepoMapSliceForTask(repoDir, {
+        taskName: task.name,
+        prompt: task.current_input || task.input,
+        ownedPaths: ownedList,
+        maxChars: 2400,
+      });
+      if (repoSlice) {
+        parts.push(repoSlice);
+      }
+    }
+  } catch { /* non-fatal if workspace empty */ }
 
   // 2c. AgentFlow 2.2: Cross-Project Episodic Playbook Memory
   try {
@@ -918,7 +959,7 @@ function createExecutionRun(
 }
 
 /** Update execution run with results */
-function completeExecutionRun(runId: string, result: ExecutorResult, status: 'completed' | 'failed' | 'aborted' | 'timeout', errorMessage?: string): void {
+function completeExecutionRun(runId: string, result: ExecutorResult, status: 'completed' | 'failed' | 'aborted' | 'timeout' | 'interrupted', errorMessage?: string): void {
   const db = getDb();
   const completedAt = new Date().toISOString();
   const existingRun = db.prepare(
@@ -1226,9 +1267,119 @@ export function holdTaskForAuth(opts: AuthHoldOpts): void {
 }
 
 /**
- * Handle task failure with auto-retry support.
+ * Attempt a one-shot cross-provider failover when a provider hits rate-limit, auth expiry,
+ * or terminal failure. Clears provider-specific session IDs while keeping the task's worktree
+ * intact so the alternate provider continues seamlessly from the current workspace state.
+ */
+function tryCrossProviderFailover(opts: {
+  db: ReturnType<typeof getDb>;
+  task: TaskRow;
+  taskId: string;
+  cycleId: string;
+  runId: string;
+  failureKind: 'rate_limit' | 'auth' | 'error';
+  errorMsg: string;
+  insertLog: { run: (...args: unknown[]) => void };
+}): boolean {
+  const { db, task, taskId, cycleId, runId, failureKind, errorMsg, insertLog } = opts;
+  if (!isCrossProviderFailoverEnabled()) return false;
+
+  // Track attempted cross-provider failovers separately from same-provider self-heal escalation
+  // so an earlier self-heal escalation does not permanently disable failover.
+  const failoverMemKey = `task:${taskId}:cycle:${cycleId}:failover_providers`;
+  let attemptedProviders: string[] = [];
+  try {
+    const row = db
+      .prepare("SELECT value FROM memory WHERE pipeline_id = ? AND layer = 'cycle' AND key = ?")
+      .get(task.pipeline_id, failoverMemKey) as { value: string } | undefined;
+    if (row?.value) {
+      const parsed = JSON.parse(row.value) as unknown;
+      if (Array.isArray(parsed)) {
+        attemptedProviders = parsed.filter((p): p is string => typeof p === 'string');
+      }
+    }
+  } catch { /* ignore */ }
+  if (attemptedProviders.length >= 1) return false; // Prevent ping-pong loops (max 1 automatic failover per cycle)
+
+  const decision = selectFailoverModel({
+    currentModel: task.model,
+    failureKind,
+    excludeProviders: attemptedProviders,
+  });
+  if (!decision) return false;
+
+  try {
+    setMemory(task.pipeline_id, 'cycle', failoverMemKey, JSON.stringify([...attemptedProviders, decision.fromProvider]), taskId);
+  } catch { /* non-fatal in minimal test DBs */ }
+
+  // Reset provider-specific session IDs so the alternate CLI doesn't try to resume a foreign session
+  db.prepare('UPDATE execution_runs SET session_id = NULL WHERE task_id = ?').run(taskId);
+  try {
+    db.prepare('UPDATE execution_runs SET provider_session_id = NULL WHERE task_id = ?').run(taskId);
+  } catch { /* older schema */ }
+
+  // Reset retry_count and restore 1 iteration budget so the failover provider actually runs on re-entry
+  db.prepare(
+    "UPDATE tasks SET status = 'queued', model = ?, escalated_from_model = COALESCE(escalated_from_model, ?), retry_count = 0, iteration = MAX(0, iteration - 1), current_run_id = NULL, resume_at = NULL WHERE id = ?",
+  ).run(decision.toModel, decision.fromModel, taskId);
+
+  reopenCycle(cycleId);
+  setCycleStatus(cycleId, 'queued');
+
+  createConversationMessage({
+    taskId,
+    cycleId,
+    runId,
+    role: 'system',
+    messageType: 'event',
+    content: `[Failover] Switched model ${decision.fromModel} → ${decision.toModel} (${decision.reason}). Continuing on existing worktree.`,
+    agentId: task.agent_id,
+    provider: decision.toProvider,
+    modelUsed: decision.toModel,
+    meta: {
+      failover: true,
+      fromModel: decision.fromModel,
+      toModel: decision.toModel,
+      failureKind,
+      error: errorMsg.slice(0, 400),
+    },
+  });
+
+  insertLog.run(
+    task.pipeline_id,
+    logTimestamp(),
+    'model',
+    `[Failover] '${task.name}' switched ${decision.fromModel} → ${decision.toModel} (${failureKind})`,
+  );
+
+  eventBus.emit('model:failover', {
+    taskId,
+    pipelineId: task.pipeline_id,
+    taskName: task.name,
+    status: 'queued',
+    fromModel: decision.fromModel,
+    toModel: decision.toModel,
+    fromProvider: decision.fromProvider,
+    toProvider: decision.toProvider,
+    reason: decision.reason,
+  });
+
+  recalcPipelineStatus(task.pipeline_id);
+
+  workerPool.requeue({
+    taskId,
+    pipelineId: task.pipeline_id,
+    taskName: task.name,
+    execute: () => runTask(taskId),
+  });
+
+  return true;
+}
+
+/**
+ * Handle task failure with auto-retry and AgentFlow 3.0 cross-provider failover support.
  * If auto_retry is enabled and retry_count < max_retries, re-enqueue with feedback.
- * Otherwise, mark as failed.
+ * Otherwise, attempt cross-provider failover (when enabled) or mark as failed.
  */
 async function handleTaskFailure(
   db: ReturnType<typeof getDb>,
@@ -1247,11 +1398,20 @@ async function handleTaskFailure(
   taskDurationMs: number,
   taskTokens: number,
 ): Promise<void> {
-  // Auth/session expiry: hold the task for manual retry instead of burning
-  // retries on a failure that only a re-login can fix. Checked before the
-  // rate-limit branch (the patterns are disjoint; this just makes intent clear).
+  // Auth/session expiry: record outcome, try cross-provider failover if enabled, else hold for manual re-auth.
   const authError = isTimeout ? null : detectAuthError(errorMsg, provider);
   if (authError) {
+    recordModelOutcome({
+      pipelineId: task.pipeline_id,
+      taskId,
+      model: task.model,
+      outcome: 'auth_failed',
+      durationMs: taskDurationMs,
+      tokens: taskTokens,
+    });
+    if (tryCrossProviderFailover({ db, task, taskId, cycleId, runId, failureKind: 'auth', errorMsg, insertLog })) {
+      return;
+    }
     holdTaskForAuth({
       task, taskId, cycleId, runId, provider,
       attempt, attemptNumber, authError, errorMsg, insertLog,
@@ -1259,10 +1419,20 @@ async function handleTaskFailure(
     return;
   }
 
-  // Provider-level rate limit: hold the task instead of consuming a retry.
-  // The rate-limit resumer will flip it back to 'queued' once resume_at passes.
+  // Provider-level rate limit: record outcome, try cross-provider failover if enabled, else park until resume_at.
   const rateLimit = isTimeout ? null : detectRateLimit(errorMsg, provider);
   if (rateLimit) {
+    recordModelOutcome({
+      pipelineId: task.pipeline_id,
+      taskId,
+      model: task.model,
+      outcome: 'rate_limited',
+      durationMs: taskDurationMs,
+      tokens: taskTokens,
+    });
+    if (tryCrossProviderFailover({ db, task, taskId, cycleId, runId, failureKind: 'rate_limit', errorMsg, insertLog })) {
+      return;
+    }
     holdTaskForRateLimit({
       task, taskId, cycleId, runId, provider,
       attempt, attemptNumber, rateLimit, errorMsg, insertLog,
@@ -1315,6 +1485,25 @@ async function handleTaskFailure(
       execute: () => runTask(taskId),
     });
   } else {
+    recordModelOutcome({
+      pipelineId: task.pipeline_id,
+      taskId,
+      model: task.model,
+      outcome: 'failed',
+      durationMs: taskDurationMs,
+      tokens: taskTokens,
+    });
+
+    // In autopilot mode, give one cross-provider failover shot before marking terminal failure
+    const pModeRow = db.prepare('SELECT autonomy_mode FROM pipelines WHERE id = ?')
+      .get(task.pipeline_id) as { autonomy_mode?: string } | undefined;
+    if (
+      pModeRow?.autonomy_mode === 'autopilot'
+      && tryCrossProviderFailover({ db, task, taskId, cycleId, runId, failureKind: 'error', errorMsg, insertLog })
+    ) {
+      return;
+    }
+
     // No auto-retry or exhausted retries — mark as failed
     db.prepare('UPDATE tasks SET status = ? WHERE id = ?').run('failed', taskId);
     setCycleStatus(cycleId, 'failed');
@@ -1622,6 +1811,15 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
     console.warn(`[TaskRunner] Worktree creation failed for ${taskId}, using project dir:`, (err as Error).message);
   }
 
+  // Capture exact pre-run HEAD SHA so post-run Scope Guard diffs ONLY mutations made by this task
+  let preRunHeadSha: string | null = null;
+  try {
+    preRunHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: workingDir,
+      stdio: 'pipe',
+    }).toString().trim() || null;
+  } catch { /* non-git workingDir */ }
+
   // 3. Run pre-task hook
   const preHook = await runPreTaskHook(
     taskId,
@@ -1809,6 +2007,8 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
 
   // Interactive mode: only for Claude-based models with the flag enabled
   const isInteractive = task.interactive_mode === 1 && getProviderKey(task.model) === 'claude';
+  let runtimePolicyBlock: PolicyMatch | null = null;
+  let streamPolicyCarry = '';
 
   try {
     // 7. Flush stdout + stderr + structured timeline every 1s
@@ -1816,9 +2016,42 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       flushLiveState();
     }, 1000);
 
-    // Interactive mode: set up control request handler
+    // Interactive mode: set up control request handler with AgentFlow 3.0 live runtime policy enforcement
     const onControlRequest = isInteractive
       ? (request: ControlRequest) => {
+          // Runtime Policy Check: immediately auto-deny tool calls that trip a `block` guardrail policy
+          try {
+            const liveEval = evaluateTaskPolicy({
+              text: `${request.toolName}\n${JSON.stringify(request.input)}`,
+            });
+            if (liveEval.decision === 'block' && liveEval.matches.length > 0) {
+              const top = liveEval.matches[0]!;
+              const denyPayload = buildDenyResponse(
+                request.requestId,
+                `Blocked by AgentFlow runtime guardrail policy "${top.name}" (${top.matchedText})`,
+              );
+              executor.sendControlResponse?.(denyPayload);
+              insertLog.run(
+                task.pipeline_id,
+                logTimestamp(),
+                'error',
+                `[Policy:Runtime] Denied ${request.toolName} on '${task.name}' — ${top.name} (${top.matchedText})`,
+              );
+              eventBus.emit('policy:triggered', {
+                taskId,
+                pipelineId: task.pipeline_id,
+                taskName: task.name,
+                status: 'running',
+                policyId: top.policyId,
+                policyName: top.name,
+                category: top.category,
+                action: 'block',
+                matchedText: top.matchedText,
+              });
+              return;
+            }
+          } catch { /* non-fatal if policy engine unavailable */ }
+
           const timeoutSetting = db.prepare(
             "SELECT value FROM settings WHERE key = 'interactive_question_timeout_ms'"
           ).get() as { value: string } | undefined;
@@ -1918,6 +2151,38 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       (chunk) => {
         stdoutBuffer += chunk;
         ingestStdoutConversationChunk(conversationState, chunk);
+        if (!runtimePolicyBlock) {
+          streamPolicyCarry += chunk;
+          const lines = streamPolicyCarry.split('\n');
+          streamPolicyCarry = lines.pop() ?? '';
+          for (const line of lines) {
+            try {
+              const violation = inspectStreamedToolLine(line);
+              if (violation) {
+                runtimePolicyBlock = violation;
+                executor.abort();
+                insertLog.run(
+                  task.pipeline_id,
+                  logTimestamp(),
+                  'error',
+                  `[Policy:RuntimeStream] Aborted '${task.name}' — ${violation.name} (${violation.matchedText})`,
+                );
+                eventBus.emit('policy:triggered', {
+                  taskId,
+                  pipelineId: task.pipeline_id,
+                  taskName: task.name,
+                  status: 'blocked',
+                  policyId: violation.policyId,
+                  policyName: violation.name,
+                  category: violation.category,
+                  action: 'block',
+                  matchedText: violation.matchedText,
+                });
+                break;
+              }
+            } catch { /* non-fatal */ }
+          }
+        }
       },
       (chunk) => {
         stderrBuffer += chunk;
@@ -1936,6 +2201,51 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       provider,
       modelUsed: task.model,
     });
+
+    // Flush any final newline-free stream policy carry buffer before checking
+    if (!runtimePolicyBlock && streamPolicyCarry.trim()) {
+      try {
+        const tailViolation = inspectStreamedToolLine(streamPolicyCarry);
+        if (tailViolation) {
+          runtimePolicyBlock = tailViolation;
+          insertLog.run(
+            task.pipeline_id,
+            logTimestamp(),
+            'error',
+            `[Policy:RuntimeStream] Blocked '${task.name}' on trailing event — ${tailViolation.name} (${tailViolation.matchedText})`,
+          );
+          eventBus.emit('policy:triggered', {
+            taskId,
+            pipelineId: task.pipeline_id,
+            taskName: task.name,
+            status: 'blocked',
+            policyId: tailViolation.policyId,
+            policyName: tailViolation.name,
+            category: tailViolation.category,
+            action: 'block',
+            matchedText: tailViolation.matchedText,
+          });
+        }
+      } catch { /* non-fatal */ }
+    }
+
+    // If a live streamed tool call tripped a `block` guardrail policy, halt immediately without retrying
+    if (runtimePolicyBlock) {
+      const blockedMatch = runtimePolicyBlock as PolicyMatch;
+      const reason = `Runtime guardrail policy '${blockedMatch.name}' aborted tool execution (${blockedMatch.matchedText})`;
+      completeExecutionRun(runId, result, 'failed', reason);
+      db.prepare("UPDATE tasks SET status = 'blocked', current_run_id = NULL WHERE id = ?").run(taskId);
+      setCycleStatus(cycle.id, 'blocked', reason);
+      eventBus.emit('task:blocked', {
+        taskId,
+        pipelineId: task.pipeline_id,
+        taskName: task.name,
+        status: 'blocked',
+        reason,
+      });
+      recalcPipelineStatus(task.pipeline_id);
+      return;
+    }
 
     // 6. Safety check on output
     const outputCheck = checkOutput(result.output);
@@ -1967,6 +2277,107 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       db.prepare('UPDATE execution_runs SET parsed_output = ? WHERE id = ?')
         .run(cleanOutput, runId);
       refreshTaskUsageMetrics(taskId, db);
+
+      // AgentFlow 3.0: Post-run Scope Audit against declared `ownedPaths`
+      try {
+        let declaredOwnedPaths: string[] = [];
+        if (task.owned_paths_json) {
+          const parsedPaths = JSON.parse(task.owned_paths_json) as unknown;
+          if (Array.isArray(parsedPaths)) {
+            declaredOwnedPaths = parsedPaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+          }
+        }
+        if (declaredOwnedPaths.length > 0) {
+          const scopeBaseRef = preRunHeadSha ?? resolvePipelineBaseRef(task.pipeline_id);
+          const scopeAudit = auditTaskScope({
+            pipelineId: task.pipeline_id,
+            taskId,
+            taskName: task.name,
+            workingDir,
+            ownedPaths: declaredOwnedPaths,
+            baseRef: scopeBaseRef,
+          });
+          if (scopeAudit.violatingFiles.length > 0) {
+            insertLog.run(
+              task.pipeline_id,
+              logTimestamp(),
+              scopeAudit.ok ? 'warning' : 'error',
+              `[ScopeGuard:${scopeAudit.mode}] '${task.name}' — ${scopeAudit.summary}`,
+            );
+            upsertBlackboardEntry({
+              pipelineId: task.pipeline_id,
+              taskId,
+              agentId: task.agent_id,
+              category: 'scope',
+              key: `scope_violation_${taskId.slice(-6)}`,
+              value: `${scopeAudit.summary} (allowed: ${declaredOwnedPaths.join(', ')})`,
+            });
+            if (!scopeAudit.ok) {
+              const currentHeal = task.heal_count ?? 0;
+              const maxHeal = task.max_heal_loops ?? 3;
+              const budgetOk = enforcePipelineBudget(task.pipeline_id).allowed;
+              if (currentHeal < maxHeal && budgetOk) {
+                const nextHeal = currentHeal + 1;
+                const revertRef = preRunHeadSha ?? 'HEAD';
+                const scopeHealPrompt = [
+                  `## Strict Scope Violation (Auto-Heal Attempt ${nextHeal}/${maxHeal})`,
+                  `Your changes modified file(s) outside your declared ownedPaths scope:`,
+                  ...scopeAudit.violatingFiles.map((f) => `- \`${f}\``),
+                  '',
+                  `Allowed ownedPaths: ${declaredOwnedPaths.map((p) => `\`${p}\``).join(', ')}`,
+                  '',
+                  '### Instructions',
+                  `1. Revert all unauthorized out-of-scope file changes back to the pre-task base commit (\`git checkout ${revertRef} -- <file>\` for modified files, or \`git rm -f <file>\` / delete untracked out-of-scope files).`,
+                  '2. Keep your implementation strictly inside your allowed ownedPaths and commit cleanly.',
+                ].join('\n');
+
+                db.prepare(
+                  "UPDATE tasks SET status = 'queued', verification_status = 'healing', heal_count = ?, iteration = MAX(0, iteration - 1) WHERE id = ?",
+                ).run(nextHeal, taskId);
+                reopenCycle(cycle.id);
+                setCycleStatus(cycle.id, 'queued', `Scope self-heal #${nextHeal}`);
+                insertLog.run(
+                  task.pipeline_id,
+                  logTimestamp(),
+                  'warning',
+                  `[ScopeGuard:strict] Auto-healing out-of-scope edits on '${task.name}' (${nextHeal}/${maxHeal})`,
+                );
+                eventBus.emit('task:healing', {
+                  taskId,
+                  pipelineId: task.pipeline_id,
+                  taskName: task.name,
+                  status: 'queued',
+                  healCount: nextHeal,
+                  maxHealLoops: maxHeal,
+                  failedGates: ['Scope Guard'],
+                  model: task.model,
+                });
+                recalcPipelineStatus(task.pipeline_id);
+                workerPool.requeue({
+                  taskId,
+                  pipelineId: task.pipeline_id,
+                  taskName: task.name,
+                  execute: () => runTask(taskId, scopeHealPrompt),
+                });
+                return;
+              }
+
+              db.prepare("UPDATE tasks SET status = 'blocked', verification_status = 'failed' WHERE id = ?")
+                .run(taskId);
+              setCycleStatus(cycle.id, 'blocked', scopeAudit.summary);
+              eventBus.emit('task:blocked', {
+                taskId,
+                pipelineId: task.pipeline_id,
+                taskName: task.name,
+                status: 'blocked',
+                reason: scopeAudit.summary,
+              });
+              recalcPipelineStatus(task.pipeline_id);
+              return;
+            }
+          }
+        }
+      } catch { /* non-fatal in non-git workspaces */ }
 
       // AgentFlow 2.0: Run deterministic Hard Verification Gates before completing
       const verification = await runVerificationGatesForTask({
@@ -2158,6 +2569,20 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       const cascadeResult = completeAndCascade(taskId, cleanOutput, durationStr, effectiveTokens);
       refreshTaskUsageMetrics(taskId, db);
 
+      // AgentFlow 3.0: Record empirical model outcome (pass@1 vs pass_after_heal) for router & evals
+      try {
+        const costRow = db.prepare('SELECT cost_usd FROM tasks WHERE id = ?').get(taskId) as { cost_usd?: number | null } | undefined;
+        recordModelOutcome({
+          pipelineId: task.pipeline_id,
+          taskId,
+          model: task.model,
+          outcome: (task.heal_count ?? 0) > 0 ? 'pass_after_heal' : 'pass_first_try',
+          durationMs: result.durationMs,
+          costUsd: costRow?.cost_usd ?? 0,
+          tokens: effectiveTokens,
+        });
+      } catch { /* non-fatal */ }
+
       // AgentFlow 2.2: Capture post-verification Time-Travel Checkpoint
       try {
         captureTaskCheckpoint({
@@ -2316,8 +2741,48 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
         }
       } catch { /* non-fatal if blackboard table unavailable in test fixture */ }
 
-      // Enqueue cascaded auto-running tasks into worker pool
-      for (const cascadedId of cascadeResult.cascaded) {
+      // AgentFlow 3.0: When an entire wave/stage completes in autopilot mode, run Dynamic Re-Planner
+      // BEFORE enqueuing downstream Stage N+1 cascaded tasks so refined prompts/scopes/cancellations apply first.
+      const extraReadyTaskIds: string[] = [];
+      if (
+        !task.name.startsWith('PR Review Fix (#')
+        && !task.name.startsWith('CI Failure Fix (#')
+      ) {
+        try {
+          const pipeRow = db
+            .prepare('SELECT autonomy_mode FROM pipelines WHERE id = ?')
+            .get(task.pipeline_id) as { autonomy_mode?: string } | undefined;
+          if (pipeRow?.autonomy_mode === 'autopilot') {
+            const stageRem = db
+              .prepare(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE pipeline_id = ? AND stage = ? AND archived_at IS NULL AND status NOT IN ('completed', 'skipped')",
+              )
+              .get(task.pipeline_id, task.stage) as { cnt: number };
+            const downstreamCount = db
+              .prepare(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE pipeline_id = ? AND stage > ? AND archived_at IS NULL AND status = 'queued'",
+              )
+              .get(task.pipeline_id, task.stage) as { cnt: number };
+            if (stageRem.cnt === 0 && downstreamCount.cnt > 0) {
+              const replanRes = await runWaveDynamicReplan({
+                pipelineId: task.pipeline_id,
+                completedStage: task.stage,
+              });
+              for (const addedId of replanRes.addedTaskIds) {
+                if (checkDependenciesSatisfied(addedId).ok) {
+                  extraReadyTaskIds.push(addedId);
+                }
+              }
+            }
+          }
+        } catch (replanErr) {
+          console.warn(`[RePlanner] Pre-cascade wave replan skipped for ${task.pipeline_id}:`, (replanErr as Error).message);
+        }
+      }
+
+      // Enqueue cascaded auto-running tasks (plus any newly added ready tasks from dynamic replan) into worker pool
+      const toDispatch = [...new Set([...cascadeResult.cascaded, ...extraReadyTaskIds])];
+      for (const cascadedId of toDispatch) {
         const cascadedTask = db.prepare('SELECT id, pipeline_id, name, status FROM tasks WHERE id = ?')
           .get(cascadedId) as { id: string; pipeline_id: string; name: string; status: string } | undefined;
         if (cascadedTask?.status === 'queued') {
@@ -2374,32 +2839,44 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       const isAborted = normalizedError.startsWith('aborted:') ||
         normalizedError.includes('aborted by user');
       const isTimeout = !isAborted && errorMsg.startsWith('TIMEOUT:');
-      const runStatus = isAborted ? 'aborted' : (isTimeout ? 'timeout' : 'failed');
+      const wasSteered = isAborted && workerPool.consumeSteering(taskId);
+      const runStatus = isAborted
+        ? (workerPool.isShuttingDown() || wasSteered ? 'interrupted' : 'aborted')
+        : (isTimeout ? 'timeout' : 'failed');
 
       completeExecutionRun(runId, result, runStatus, errorMsg);
       refreshTaskUsageMetrics(taskId, db);
 
       if (isAborted) {
-        // Keep paused tasks queued; if still running, mark as blocked.
-        db.prepare(
-          "UPDATE tasks SET status = CASE WHEN status = 'running' THEN 'blocked' ELSE status END WHERE id = ?"
-        ).run(taskId);
-        setCycleStatus(cycle.id, 'blocked');
-        createConversationMessage({
-          taskId,
-          cycleId: cycle.id,
-          runId,
-          role: 'system',
-          messageType: 'event',
-          content: `Attempt #${attemptNumber} aborted.`,
-          agentId: task.agent_id,
-          provider,
-          modelUsed: task.model,
-          meta: { attempt, attemptNumber, status: 'aborted' },
-        });
+        if (wasSteered) {
+          insertLog.run(task.pipeline_id, logTimestamp(), 'info',
+            `[Steer] '${task.name}' interrupted cleanly for mid-run steering — resuming with updated directive`);
+        } else if (workerPool.isShuttingDown()) {
+          // Graceful server shutdown: keep task in 'running' so startup durable recovery auto-resumes it
+          insertLog.run(task.pipeline_id, logTimestamp(), 'warning',
+            `'${task.name}' interrupted by server shutdown — will auto-resume on restart`);
+        } else {
+          // Keep paused tasks queued; if still running, mark as blocked.
+          db.prepare(
+            "UPDATE tasks SET status = CASE WHEN status = 'running' THEN 'blocked' ELSE status END WHERE id = ?"
+          ).run(taskId);
+          setCycleStatus(cycle.id, 'blocked');
+          createConversationMessage({
+            taskId,
+            cycleId: cycle.id,
+            runId,
+            role: 'system',
+            messageType: 'event',
+            content: `Attempt #${attemptNumber} aborted.`,
+            agentId: task.agent_id,
+            provider,
+            modelUsed: task.model,
+            meta: { attempt, attemptNumber, status: 'aborted' },
+          });
 
-        insertLog.run(task.pipeline_id, logTimestamp(), 'warning',
-          `'${task.name}' aborted — ${errorMsg.slice(0, 200)}`);
+          insertLog.run(task.pipeline_id, logTimestamp(), 'warning',
+            `'${task.name}' aborted — ${errorMsg.slice(0, 200)}`);
+        }
       } else {
         await handleTaskFailure(
           db,
@@ -2433,19 +2910,52 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       modelUsed: task.model,
     });
 
+    // If live stream policy watcher aborted execution and executor threw, enforce block status cleanly
+    if (runtimePolicyBlock) {
+      const blockedMatch = runtimePolicyBlock as PolicyMatch;
+      const reason = `Runtime guardrail policy '${blockedMatch.name}' aborted tool execution (${blockedMatch.matchedText})`;
+      completeExecutionRun(runId, {
+        output: stdoutBuffer, exitCode: -1, tokens: 0,
+        durationMs: 0, stderr: reason, artifacts: [],
+      }, 'failed', reason);
+      refreshTaskUsageMetrics(taskId, db);
+      db.prepare("UPDATE tasks SET status = 'blocked', current_run_id = NULL WHERE id = ?").run(taskId);
+      setCycleStatus(cycle.id, 'blocked', reason);
+      eventBus.emit('task:blocked', {
+        taskId,
+        pipelineId: task.pipeline_id,
+        taskName: task.name,
+        status: 'blocked',
+        reason,
+      });
+      recalcPipelineStatus(task.pipeline_id);
+      return;
+    }
+
     const errorMsg = (err as Error).message;
     const normalizedError = errorMsg.toLowerCase();
     const isAborted = normalizedError.startsWith('aborted:') ||
       normalizedError.includes('aborted by user');
     const isTimeout = !isAborted && (errorMsg.includes('timeout') || errorMsg.includes('TIMEOUT'));
 
+    const wasSteered = isAborted && workerPool.consumeSteering(taskId);
     completeExecutionRun(runId, {
       output: stdoutBuffer, exitCode: -1, tokens: 0,
       durationMs: 0, stderr: errorMsg, artifacts: [],
-    }, isAborted ? 'aborted' : (isTimeout ? 'timeout' : 'failed'), errorMsg);
+    }, isAborted ? (workerPool.isShuttingDown() || wasSteered ? 'interrupted' : 'aborted') : (isTimeout ? 'timeout' : 'failed'), errorMsg);
     refreshTaskUsageMetrics(taskId, db);
 
     if (isAborted) {
+      if (wasSteered) {
+        insertLog.run(task.pipeline_id, logTimestamp(), 'info',
+          `[Steer] '${task.name}' interrupted cleanly for mid-run steering — resuming with updated directive`);
+        return;
+      }
+      if (workerPool.isShuttingDown()) {
+        insertLog.run(task.pipeline_id, logTimestamp(), 'warning',
+          `'${task.name}' interrupted by server shutdown — will auto-resume on restart`);
+        return;
+      }
       db.prepare(
         "UPDATE tasks SET status = CASE WHEN status = 'running' THEN 'blocked' ELSE status END WHERE id = ?"
       ).run(taskId);

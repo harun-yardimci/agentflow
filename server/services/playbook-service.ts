@@ -1,6 +1,7 @@
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
 import { eventBus } from '../engine/event-bus.js';
+import { rankDocumentsBm25 } from '../lib/bm25.js';
 
 export type PlaybookCategory = 'lesson' | 'style' | 'fix' | 'architecture' | 'security';
 
@@ -166,8 +167,10 @@ export function deletePlaybook(id: string): boolean {
 }
 
 /**
- * Match cross-project playbooks against a task's title, prompt, rules, and tags.
- * Global playbooks (`triggerPattern === '*'`) always qualify; keyword patterns match any token.
+ * Match cross-project playbooks against a task's title, prompt, rules, and tags using
+ * hybrid BM25 semantic ranking + triggerPattern matching + historical confidence weighting.
+ * Global playbooks (`triggerPattern === '*'`) always qualify; semantic matches also surface
+ * relevant guidance even when exact trigger keywords weren't repeated verbatim.
  */
 export function findRelevantPlaybooks(
   contextText: string,
@@ -181,15 +184,33 @@ export function findRelevantPlaybooks(
 
   if (rows.length === 0) return [];
 
+  const entries = rows.map(toPlaybook);
   const haystack = contextText.toLowerCase();
+
+  // Compute BM25 semantic relevance across title, category, triggerPattern, and guidance body
+  const bm25Meta = new Map<string, { score: number; matchedTerms: number }>();
+  const bm25Ranked = rankDocumentsBm25(
+    contextText,
+    entries.map((entry) => ({
+      item: entry,
+      text: `${entry.title} ${entry.category} ${entry.triggerPattern} ${entry.guidance}`,
+      boost: 0.7 + entry.confidence * 0.6,
+    })),
+  );
+  for (const r of bm25Ranked) {
+    bm25Meta.set(r.item.id, { score: r.score, matchedTerms: r.matchedTerms.length });
+  }
+
   const scored: Array<{ entry: PlaybookEntry; score: number }> = [];
 
-  for (const row of rows) {
-    const entry = toPlaybook(row);
+  for (const entry of entries) {
     const rawTrigger = entry.triggerPattern.trim().toLowerCase();
+    const bm25 = bm25Meta.get(entry.id);
+    const semanticScore = bm25?.score ?? 0;
+    const semanticTerms = bm25?.matchedTerms ?? 0;
 
     if (!rawTrigger || rawTrigger === '*' || rawTrigger === 'all') {
-      scored.push({ entry, score: 1 + entry.confidence });
+      scored.push({ entry, score: 1.2 + entry.confidence + semanticScore * 0.8 });
       continue;
     }
 
@@ -197,8 +218,6 @@ export function findRelevantPlaybooks(
       .split(/[,|\s]+/)
       .map((t) => t.trim())
       .filter((t) => t.length >= 2);
-
-    if (tokens.length === 0) continue;
 
     let hits = 0;
     for (const token of tokens) {
@@ -208,8 +227,11 @@ export function findRelevantPlaybooks(
     }
 
     if (hits > 0) {
-      const ratio = hits / tokens.length;
-      scored.push({ entry, score: 2 + ratio * 3 + entry.confidence });
+      const ratio = hits / Math.max(1, tokens.length);
+      scored.push({ entry, score: 2.5 + ratio * 3 + entry.confidence + semanticScore });
+    } else if (semanticTerms >= 2 && semanticScore >= 1.5) {
+      // Semantic BM25 rescue: require >=2 distinct overlapping domain terms to avoid noisy single-word false positives
+      scored.push({ entry, score: 1.5 + semanticScore + entry.confidence * 0.5 });
     }
   }
 

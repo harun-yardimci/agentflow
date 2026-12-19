@@ -3,6 +3,12 @@ import { getProviderKey } from '../lib/provider-utils.js';
 import { getPipelineBudgetStatus } from './budget-guard.js';
 
 export type RoutingTier = 'fast' | 'balanced' | 'deep';
+export type ModelOutcomeKind =
+  | 'pass_first_try'
+  | 'pass_after_heal'
+  | 'rate_limited'
+  | 'auth_failed'
+  | 'failed';
 
 export interface ModelRoutingDecision {
   selectedModel: string;
@@ -13,8 +19,36 @@ export interface ModelRoutingDecision {
   reason: string;
 }
 
+export interface ModelPerformanceStat {
+  model: string;
+  provider: string;
+  totalRuns: number;
+  passFirstTry: number;
+  passAfterHeal: number;
+  failures: number;
+  rateLimits: number;
+  authErrors: number;
+  passAt1Rate: number;
+  overallPassRate: number;
+  avgDurationMs: number;
+  avgCostUsd: number;
+  inCooldown: boolean;
+}
+
+export interface FailoverDecision {
+  fromModel: string;
+  toModel: string;
+  fromProvider: string;
+  toProvider: string;
+  tier: RoutingTier;
+  reason: string;
+}
+
 const HIGH_COMPLEXITY_RE = /\b(architect|architecture|schema|migration|security|auth|oauth|concurrency|race\s+condition|deadlock|refactor|distributed|conflict|merge|performance|memory\s+leak|protocol|encryption|database|state\s+machine|compiler|parser|planner)\b/gi;
 const LOW_COMPLEXITY_RE = /\b(readme|typo|rename|comment|boilerplate|copywriting|changelog|docs|documentation|css\s+tweak|badge|label|placeholder|mock\s+data|formatting|lint\s+fix)\b/gi;
+
+const PROVIDER_ORDER = ['claude', 'codex', 'gemini', 'antigravity'] as const;
+const DEFAULT_COOLDOWN_MS = 10 * 60_000;
 
 const PROVIDER_TIERS: Record<string, Record<RoutingTier, string[]>> = {
   claude: {
@@ -39,7 +73,197 @@ const PROVIDER_TIERS: Record<string, Record<RoutingTier, string[]>> = {
   },
 };
 
-function resolveTierModelFromDb(provider: string, tier: RoutingTier, fallback: string): string {
+const PRIMARY_MODEL_TIER: Record<string, RoutingTier> = {
+  'claude:haiku': 'fast',
+  'claude:sonnet': 'balanced',
+  'claude:opus': 'deep',
+  'claude:fable': 'deep',
+  'codex:gpt-6-sol': 'fast',
+  'codex:gpt-6.1-sol': 'fast',
+  'codex:gpt-6.2-sol': 'balanced',
+  'codex:gpt-6.2-astra': 'deep',
+  'codex:gpt-6.3-astra': 'deep',
+  'codex:gpt-6.1-terra': 'deep',
+  'gemini:4-hydrogen': 'fast',
+  'gemini:3.8-flash': 'fast',
+  'gemini:4-neon': 'balanced',
+  'gemini:3.1-pro': 'balanced',
+  'gemini:4-carbon': 'deep',
+  'antigravity:gemini-4-hydrogen': 'fast',
+  'antigravity:gemini-3.8-flash': 'fast',
+  'antigravity:gemini-4-neon': 'balanced',
+  'antigravity:claude-sonnet-5-5': 'balanced',
+  'antigravity:gemini-4-carbon': 'deep',
+  'antigravity:claude-opus-5-5': 'deep',
+};
+
+export function inferModelTier(model: string): RoutingTier {
+  const direct = PRIMARY_MODEL_TIER[model];
+  if (direct) return direct;
+  const lower = model.toLowerCase();
+  if (/opus|carbon|6\.3|fable|terra|astra/.test(lower)) return 'deep';
+  if (/haiku|hydrogen|flash|mini|6\.1-sol|6-sol/.test(lower)) return 'fast';
+  return 'balanced';
+}
+
+export function recordModelOutcome(input: {
+  pipelineId?: string | null;
+  taskId?: string | null;
+  model: string;
+  tier?: RoutingTier;
+  taskCategory?: string;
+  outcome: ModelOutcomeKind;
+  durationMs?: number;
+  costUsd?: number;
+  tokens?: number;
+}): void {
+  try {
+    const db = getDb();
+    const provider = getProviderKey(input.model);
+    const tier = input.tier ?? inferModelTier(input.model);
+    const id = `mo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    db.prepare(`
+      INSERT INTO model_outcomes (
+        id, pipeline_id, task_id, provider, model, tier, task_category,
+        outcome, duration_ms, cost_usd, tokens, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      input.pipelineId ?? null,
+      input.taskId ?? null,
+      provider,
+      input.model,
+      tier,
+      input.taskCategory ?? 'general',
+      input.outcome,
+      Math.max(0, Math.round(input.durationMs ?? 0)),
+      Math.max(0, Number(input.costUsd ?? 0)),
+      Math.max(0, Math.round(input.tokens ?? 0)),
+      new Date().toISOString(),
+    );
+  } catch {
+    // Non-fatal in minimal unit tests without model_outcomes table
+  }
+}
+
+export function isProviderInCooldown(provider: string, cooldownMs = DEFAULT_COOLDOWN_MS): boolean {
+  try {
+    const db = getDb();
+    const cutoff = new Date(Date.now() - cooldownMs).toISOString();
+    // Provider remains in cooldown if its latest rate_limited/auth_failed event within the window
+    // is newer than its latest successful outcome (concurrent generic failures do NOT clear cooldown).
+    const lastThrottle = db
+      .prepare(`
+        SELECT MAX(rowid) AS rid
+        FROM model_outcomes
+        WHERE provider = ? AND created_at >= ? AND outcome IN ('rate_limited', 'auth_failed')
+      `)
+      .get(provider, cutoff) as { rid: number | null } | undefined;
+    if (!lastThrottle?.rid) return false;
+
+    const lastSuccess = db
+      .prepare(`
+        SELECT MAX(rowid) AS rid
+        FROM model_outcomes
+        WHERE provider = ? AND created_at >= ? AND outcome IN ('pass_first_try', 'pass_after_heal')
+      `)
+      .get(provider, cutoff) as { rid: number | null } | undefined;
+    return !lastSuccess?.rid || lastThrottle.rid > lastSuccess.rid;
+  } catch {
+    return false;
+  }
+}
+
+export function getModelPerformanceStats(windowDays = 30): ModelPerformanceStat[] {
+  try {
+    const db = getDb();
+    const cutoff = new Date(Date.now() - windowDays * 86_400_000).toISOString();
+    const rows = db
+      .prepare(`
+        SELECT
+          model,
+          provider,
+          COUNT(*) AS total_runs,
+          SUM(CASE WHEN outcome = 'pass_first_try' THEN 1 ELSE 0 END) AS pass_first,
+          SUM(CASE WHEN outcome = 'pass_after_heal' THEN 1 ELSE 0 END) AS pass_heal,
+          SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS failures,
+          SUM(CASE WHEN outcome = 'rate_limited' THEN 1 ELSE 0 END) AS rate_limits,
+          SUM(CASE WHEN outcome = 'auth_failed' THEN 1 ELSE 0 END) AS auth_errors,
+          AVG(duration_ms) AS avg_duration_ms,
+          AVG(cost_usd) AS avg_cost_usd
+        FROM model_outcomes
+        WHERE created_at >= ?
+        GROUP BY model, provider
+        ORDER BY total_runs DESC
+      `)
+      .all(cutoff) as Array<{
+        model: string;
+        provider: string;
+        total_runs: number;
+        pass_first: number;
+        pass_heal: number;
+        failures: number;
+        rate_limits: number;
+        auth_errors: number;
+        avg_duration_ms: number;
+        avg_cost_usd: number;
+      }>;
+
+    return rows.map((r) => {
+      const total = r.total_runs || 1;
+      const passFirst = r.pass_first ?? 0;
+      const passHeal = r.pass_heal ?? 0;
+      return {
+        model: r.model,
+        provider: r.provider,
+        totalRuns: r.total_runs,
+        passFirstTry: passFirst,
+        passAfterHeal: passHeal,
+        failures: r.failures ?? 0,
+        rateLimits: r.rate_limits ?? 0,
+        authErrors: r.auth_errors ?? 0,
+        passAt1Rate: Math.round((passFirst / total) * 1000) / 10,
+        overallPassRate: Math.round(((passFirst + passHeal) / total) * 1000) / 10,
+        avgDurationMs: Math.round(r.avg_duration_ms ?? 0),
+        avgCostUsd: Math.round((r.avg_cost_usd ?? 0) * 10000) / 10000,
+        inCooldown: isProviderInCooldown(r.provider),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function isCrossProviderFailoverEnabled(): boolean {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare("SELECT value FROM settings WHERE key = 'cross_provider_failover'")
+      .get() as { value: string } | undefined;
+    return row ? row.value !== 'false' : true;
+  } catch {
+    return true;
+  }
+}
+
+function isProviderEnabledInSettings(provider: string): boolean {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare('SELECT value FROM settings WHERE key = ?')
+      .get(`provider_${provider}_enabled`) as { value: string } | undefined;
+    return row?.value !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function resolveTierModelFromDb(
+  provider: string,
+  tier: RoutingTier,
+  fallback: string,
+  statsByModel?: Map<string, ModelPerformanceStat>,
+): string {
   const candidates = PROVIDER_TIERS[provider]?.[tier] ?? [];
   if (candidates.length === 0) return fallback;
 
@@ -58,16 +282,97 @@ function resolveTierModelFromDb(provider: string, tier: RoutingTier, fallback: s
       .all(provider) as Array<{ id: string }>;
     const enabledSet = new Set(enabledModels.map((m) => m.id));
 
-    for (const candidate of candidates) {
-      if (enabledSet.has(candidate)) {
-        return candidate;
+    const available = candidates.filter((c) => enabledSet.has(c));
+    if (available.length === 0) {
+      // Provider models exist in DB but none of the target tier are enabled — keep caller's model safely
+      return fallback;
+    }
+
+    // If empirical telemetry has >= 3 runs on multiple candidates, prefer the higher pass@1 model
+    if (statsByModel && available.length > 1) {
+      const scored = available.map((id, idx) => {
+        const st = statsByModel.get(id);
+        const empirical = st && st.totalRuns >= 3 ? st.passAt1Rate : null;
+        return { id, idx, empirical };
+      });
+      if (scored.some((s) => s.empirical !== null)) {
+        scored.sort((a, b) => {
+          const scoreA = a.empirical ?? 70;
+          const scoreB = b.empirical ?? 70;
+          if (scoreB !== scoreA) return scoreB - scoreA;
+          return a.idx - b.idx;
+        });
+        return scored[0]!.id;
       }
     }
-    // Provider models exist in DB but none of the target tier are enabled — keep caller's model safely
-    return fallback;
+
+    return available[0]!;
   } catch {
     return candidates[0] ?? fallback;
   }
+}
+
+/**
+ * AgentFlow 3.0 Cross-Provider Failover:
+ * When a provider hits rate-limit, auth expiry, or repeated failure, automatically picks
+ * the best healthy equivalent-tier model from another enabled provider (avoiding providers
+ * currently in cooldown and preferring stronger historical pass@1 rates).
+ */
+export function selectFailoverModel(input: {
+  currentModel: string;
+  failureKind: 'rate_limit' | 'auth' | 'error';
+  tier?: RoutingTier;
+  excludeProviders?: string[];
+  ignoreCooldown?: boolean;
+  ignoreSettings?: boolean;
+}): FailoverDecision | null {
+  const fromProvider = getProviderKey(input.currentModel);
+  const tier = input.tier ?? inferModelTier(input.currentModel);
+  const excluded = new Set([fromProvider, ...(input.excludeProviders ?? [])]);
+
+  const stats = getModelPerformanceStats();
+  const statsByModel = new Map(stats.map((s) => [s.model, s]));
+
+  interface CandidateChoice {
+    provider: string;
+    model: string;
+    rankScore: number;
+  }
+  const choices: CandidateChoice[] = [];
+
+  for (let idx = 0; idx < PROVIDER_ORDER.length; idx++) {
+    const provider = PROVIDER_ORDER[idx]!;
+    if (excluded.has(provider)) continue;
+    if (!input.ignoreSettings && !isProviderEnabledInSettings(provider)) continue;
+    if (!input.ignoreCooldown && isProviderInCooldown(provider)) continue;
+
+    const resolved = input.ignoreSettings
+      ? (PROVIDER_TIERS[provider]?.[tier]?.[0] ?? '')
+      : resolveTierModelFromDb(provider, tier, '', statsByModel);
+    if (!resolved) continue;
+
+    const st = statsByModel.get(resolved);
+    const empirical = st && st.totalRuns >= 2 ? st.passAt1Rate : 75;
+    // Slight deterministic tiebreaker toward earlier preferred providers
+    choices.push({
+      provider,
+      model: resolved,
+      rankScore: empirical - idx * 1.5,
+    });
+  }
+
+  if (choices.length === 0) return null;
+  choices.sort((a, b) => b.rankScore - a.rankScore);
+  const winner = choices[0]!;
+
+  return {
+    fromModel: input.currentModel,
+    toModel: winner.model,
+    fromProvider,
+    toProvider: winner.provider,
+    tier,
+    reason: `Cross-provider failover (${input.failureKind}): ${fromProvider} → ${winner.provider} [${tier} tier]`,
+  };
 }
 
 export function isAdaptiveRoutingEnabled(): boolean {
@@ -84,7 +389,8 @@ export function isAdaptiveRoutingEnabled(): boolean {
 
 /**
  * Score task complexity (0..100) and adaptively route between fast/economical, balanced,
- * and deep-reasoning models within the task's provider family while respecting budget caps.
+ * and deep-reasoning models within the task's provider family while respecting budget caps
+ * and empirical model performance telemetry.
  */
 export function selectAdaptiveModel(input: {
   pipelineId: string;
@@ -170,7 +476,23 @@ export function selectAdaptiveModel(input: {
   const tier: RoutingTier = clampedScore >= 70 ? 'deep' : clampedScore <= 34 ? 'fast' : 'balanced';
 
   const provider = getProviderKey(input.currentModel);
-  const selectedModel = resolveTierModelFromDb(provider, tier, input.currentModel);
+  const stats = getModelPerformanceStats();
+  const statsByModel = new Map(stats.map((s) => [s.model, s]));
+
+  // If the task's provider is currently in rate-limit/auth cooldown and cross-provider failover is on, fail over proactively!
+  let selectedModel = resolveTierModelFromDb(provider, tier, input.currentModel, statsByModel);
+  if (isCrossProviderFailoverEnabled() && isProviderInCooldown(provider)) {
+    const failover = selectFailoverModel({
+      currentModel: selectedModel,
+      failureKind: 'rate_limit',
+      tier,
+    });
+    if (failover) {
+      selectedModel = failover.toModel;
+      reasons.push(`proactive cooldown failover ${failover.fromProvider} → ${failover.toProvider}`);
+    }
+  }
+
   const changed = selectedModel !== input.currentModel;
 
   return {

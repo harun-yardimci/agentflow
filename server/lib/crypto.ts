@@ -14,6 +14,7 @@ export const SENSITIVE_KEYS = new Set([
   'slack_webhook_url',
   'slack_bot_token',
   'webhook_secret',
+  'remote_api_token',
 ]);
 
 /** Get or create the encryption key (stored locally in data/.encryption-key) */

@@ -142,8 +142,19 @@ function assertSafePolicyRegex(pattern: string): void {
   }
 }
 
+const LEGACY_SECRETS_PATTERN = '(\\.env(\\.production|\\.local)?\\b|credentials\\.json|id_rsa|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY)';
+const ANCHORED_SECRETS_PATTERN = '((?:^|[\\s/\'"`])\\.env(\\.production|\\.local)?\\b|credentials\\.json|id_rsa|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET_KEY)';
+
 export function seedGuardrailPolicies(): void {
   const db = getDb();
+
+  // Upgrade legacy built-in pol-secrets-access pattern so `process.env` / `import.meta.env` never false-positive
+  try {
+    db.prepare(
+      "UPDATE guardrail_policies SET pattern = ? WHERE id = 'pol-secrets-access' AND pattern = ?",
+    ).run(ANCHORED_SECRETS_PATTERN, LEGACY_SECRETS_PATTERN);
+  } catch { /* non-fatal */ }
+
   const seededFlag = db
     .prepare("SELECT value FROM settings WHERE key = 'guardrail_policies_seeded'")
     .get() as { value: string } | undefined;
@@ -257,8 +268,14 @@ export function deleteGuardrailPolicy(id: string): boolean {
 export function evaluateTaskPolicy(input: {
   text: string;
   changedFiles?: string[];
+  categories?: PolicyCategory[];
+  policiesOverride?: GuardrailPolicy[];
 }): PolicyEvaluationResult {
-  const policies = listGuardrailPolicies().filter((p) => p.enabled && p.action !== 'allow');
+  const basePolicies = input.policiesOverride ?? listGuardrailPolicies();
+  const allowedCats = input.categories ? new Set(input.categories) : null;
+  const policies = basePolicies.filter(
+    (p) => p.enabled && p.action !== 'allow' && (!allowedCats || allowedCats.has(p.category)),
+  );
   const combined = [input.text, ...(input.changedFiles ?? [])].join('\n');
   const matches: PolicyMatch[] = [];
   let decision: PolicyAction = 'allow';
@@ -288,4 +305,177 @@ export function evaluateTaskPolicy(input: {
   matches.sort((a, b) => ACTION_PRIORITY[b.action] - ACTION_PRIORITY[a.action]);
 
   return { decision, matches };
+}
+
+const SHELL_TOOL_NAMES = new Set([
+  'bash',
+  'shell',
+  'run_shell_command',
+  'command_execution',
+  'execute_command',
+  'run_command',
+  'exec',
+  'terminal',
+  'sh',
+  'zsh',
+  'cmd',
+  'powershell',
+]);
+
+const FILE_PATH_KEYS = new Set([
+  'file_path',
+  'filepath',
+  'path',
+  'target_file',
+  'targetfile',
+  'filename',
+  'dest',
+  'destination',
+  'source',
+]);
+
+function extractStringValues(val: unknown, out: string[], depth = 0): void {
+  if (depth > 4 || val === null || val === undefined) return;
+  if (typeof val === 'string') {
+    if (val.trim()) out.push(val);
+    return;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) extractStringValues(item, out, depth + 1);
+    return;
+  }
+  if (typeof val === 'object') {
+    for (const v of Object.values(val as Record<string, unknown>)) {
+      extractStringValues(v, out, depth + 1);
+    }
+  }
+}
+
+function extractPathValues(val: unknown, out: string[], depth = 0): void {
+  if (depth > 3 || !val || typeof val !== 'object') return;
+  if (Array.isArray(val)) {
+    for (const item of val) extractPathValues(item, out, depth + 1);
+    return;
+  }
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (FILE_PATH_KEYS.has(k.toLowerCase()) && typeof v === 'string' && v.trim()) {
+      out.push(v);
+    } else if (v && typeof v === 'object') {
+      extractPathValues(v, out, depth + 1);
+    }
+  }
+}
+
+/**
+ * Inspect a single line from a live CLI stream (`stream-json` from Claude, Codex, or Gemini)
+ * for tool invocations (`tool_use`, `command_execution`, `functionCall`) that violate any
+ * enabled `block`-severity guardrail policy at runtime.
+ */
+export function inspectStreamedToolLine(line: string): PolicyMatch | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed[0] !== '{') return null;
+  if (
+    !trimmed.includes('tool_use')
+    && !trimmed.includes('tool_call')
+    && !trimmed.includes('tool_name')
+    && !trimmed.includes('command_execution')
+    && !trimmed.includes('functionCall')
+    && !trimmed.includes('"command"')
+  ) {
+    return null;
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  // Extract tool invocation strings from Claude, Codex, and Gemini stream-json envelopes.
+  // Keep shell commands distinct from file-path-only tool calls (Write/Edit/Read/Grep) so
+  // writing documentation/tests mentioning shell commands does not trigger false positives.
+  const shellPayloads: string[] = [];
+  const filePathPayloads: string[] = [];
+
+  const handleInvocation = (toolNameRaw: string | null, argContainer: unknown, explicitCmd?: string): void => {
+    const toolName = (toolNameRaw ?? '').trim().toLowerCase();
+    const isShellTool =
+      explicitCmd !== undefined
+      || toolName === ''
+      || SHELL_TOOL_NAMES.has(toolName)
+      || toolName.includes('shell')
+      || toolName.includes('bash')
+      || toolName.includes('command')
+      || toolName.includes('terminal');
+
+    if (explicitCmd && explicitCmd.trim()) {
+      shellPayloads.push(explicitCmd);
+    }
+    if (argContainer !== undefined) {
+      if (isShellTool) {
+        extractStringValues(argContainer, shellPayloads);
+      } else {
+        // Non-shell tools (Write, Edit, Read, Grep, etc.): only inspect targeted paths against secrets/filesystem rules
+        extractPathValues(argContainer, filePathPayloads);
+      }
+    }
+  };
+
+  const collect = (obj: unknown, depth = 0): void => {
+    if (!obj || typeof obj !== 'object' || depth > 6) return;
+    if (Array.isArray(obj)) {
+      for (const el of obj) collect(el, depth + 1);
+      return;
+    }
+    const rec = obj as Record<string, unknown>;
+    const t = typeof rec.type === 'string' ? rec.type : '';
+    const toolName =
+      typeof rec.name === 'string'
+        ? rec.name
+        : typeof rec.tool_name === 'string'
+          ? rec.tool_name
+          : null;
+
+    if (t === 'tool_use' || t === 'command_execution' || t === 'tool_call') {
+      const explicitCmd = typeof rec.command === 'string' ? rec.command : undefined;
+      const argObj = rec.input ?? rec.parameters ?? rec.args ?? rec.arguments;
+      handleInvocation(t === 'command_execution' ? 'command_execution' : toolName, argObj, explicitCmd);
+    }
+
+    if (rec.functionCall && typeof rec.functionCall === 'object') {
+      const fc = rec.functionCall as Record<string, unknown>;
+      const fcName = typeof fc.name === 'string' ? fc.name : null;
+      handleInvocation(fcName, fc.args ?? fc.arguments ?? fc.parameters);
+    }
+
+    if (rec.message) collect(rec.message, depth + 1);
+    if (rec.content) collect(rec.content, depth + 1);
+    if (rec.item) collect(rec.item, depth + 1);
+    if (rec.delta) collect(rec.delta, depth + 1);
+    if (rec.event) collect(rec.event, depth + 1);
+    if (rec.candidates) collect(rec.candidates, depth + 1);
+    if (rec.parts) collect(rec.parts, depth + 1);
+  };
+
+  collect(parsed);
+
+  if (shellPayloads.length > 0) {
+    const evalRes = evaluateTaskPolicy({ text: shellPayloads.join('\n') });
+    if (evalRes.decision === 'block' && evalRes.matches.length > 0) {
+      return evalRes.matches[0]!;
+    }
+  }
+
+  if (filePathPayloads.length > 0) {
+    const evalRes = evaluateTaskPolicy({
+      text: filePathPayloads.join('\n'),
+      categories: ['secrets'],
+    });
+    if (evalRes.decision === 'block' && evalRes.matches.length > 0) {
+      return evalRes.matches[0]!;
+    }
+  }
+
+  return null;
 }

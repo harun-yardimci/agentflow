@@ -92,6 +92,45 @@ export interface EventMap {
     externalRef: string;
     action: string;
   };
+  // AgentFlow 3.0 autonomous reliability, scope, replanning, PR feedback & eval events
+  'queue:recovered': {
+    recoveredTasks: number;
+    expiredLeases: number;
+    requeuedPipelines: string[];
+  };
+  'model:failover': TaskEvent & {
+    fromModel: string;
+    toModel: string;
+    fromProvider: string;
+    toProvider: string;
+    reason: string;
+  };
+  'scope:violation': TaskEvent & {
+    mode: 'warn' | 'strict';
+    violatingFiles: string[];
+    ownedPaths: string[];
+  };
+  'factory:replanned': PipelineEvent & {
+    stageIndex: number;
+    source: 'ai_architect' | 'heuristic';
+    updatedCount: number;
+    addedCount: number;
+    cancelledCount: number;
+    summary: string;
+  };
+  'pr:feedback_received': PipelineEvent & {
+    prNumber: number;
+    kind: 'review' | 'comment' | 'ci_failure';
+    fixerTaskId: string | null;
+    summary: string;
+  };
+  'eval:completed': {
+    evalId: string;
+    suiteName: string;
+    passAt1: number;
+    totalCases: number;
+    passedCases: number;
+  };
 }
 
 export type EventName = keyof EventMap;

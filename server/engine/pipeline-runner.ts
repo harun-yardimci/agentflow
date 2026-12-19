@@ -1,7 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { getDb } from '../db/connection.js';
+import { AppError } from '../middleware/error-handler.js';
+
+const execFileAsync = promisify(execFile);
 import { recalcPipelineStatus } from '../services/pipeline-service.js';
 import { checkDependenciesSatisfied, completeAndCascade } from '../services/task-service.js';
 import {
@@ -11,6 +15,10 @@ import {
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { eventBus } from './event-bus.js';
 import { workerPool } from './worker-pool.js';
+import { recoverDurableQueue } from './durable-queue.js';
+import { serializeOverlappingTasks } from './scope-guard.js';
+import { runWaveDynamicReplan } from './dynamic-replanner.js';
+import { finalizePrFeedbackFixerTask } from '../services/pr-feedback-service.js';
 import { runTask } from './task-runner.js';
 import { runStageMergeTrain } from './merge-train.js';
 import { createTempWorktreeFromRef, getGitRoot } from './worktree-manager.js';
@@ -36,6 +44,11 @@ export function startPipeline(pipelineId: string): { started: string[]; pending:
   const db = getDb();
   const pipeline = db.prepare('SELECT * FROM pipelines WHERE id = ?').get(pipelineId) as { id: string; name: string; status: string } | undefined;
   if (!pipeline) throw new Error(`Pipeline not found: ${pipelineId}`);
+
+  // AgentFlow 3.0 Conflict-Aware Scheduler: auto-serialize queued siblings with overlapping ownedPaths
+  try {
+    serializeOverlappingTasks(pipelineId);
+  } catch { /* non-fatal if task_deps/owned_paths absent in legacy test fixtures */ }
 
   const tasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? ORDER BY stage, sort_order').all(pipelineId) as TaskRow[];
   const allDeps = db.prepare(
@@ -456,7 +469,233 @@ export function abortTask(taskId: string): boolean {
   return aborted;
 }
 
-/** Orphan recovery: reset running tasks on startup, then re-enqueue ready ones */
+export interface TaskLiveDiffResult {
+  taskId: string;
+  workingDir: string;
+  branch: string | null;
+  changedFilesCount: number;
+  changedFiles: string[];
+  diffStat: string;
+  diff: string;
+  truncated: boolean;
+  capturedAt: string;
+}
+
+/**
+ * Inspect the live working-tree git diff for a running (or recently run) task worktree
+ * so operators can observe mutations in real time and steer mid-run if needed.
+ */
+export async function getTaskLiveDiff(taskId: string): Promise<TaskLiveDiffResult> {
+  const db = getDb();
+  const task = db
+    .prepare('SELECT id, pipeline_id, branch, worktree_path, use_worktree FROM tasks WHERE id = ?')
+    .get(taskId) as {
+      id: string;
+      pipeline_id: string;
+      branch: string | null;
+      worktree_path: string | null;
+      use_worktree: number | null;
+    } | undefined;
+  if (!task) throw new AppError(404, 'Task not found');
+
+  const pipeline = db
+    .prepare('SELECT working_dir FROM pipelines WHERE id = ?')
+    .get(task.pipeline_id) as { working_dir: string } | undefined;
+
+  // For isolated worktree tasks, never fall back to the unrelated main repository working_dir
+  // when the task's worktree hasn't been created yet or was already cleaned up.
+  const usesIsolatedWorktree = task.use_worktree !== 0;
+  const workingDir = task.worktree_path && existsSync(task.worktree_path)
+    ? task.worktree_path
+    : (!usesIsolatedWorktree ? (pipeline?.working_dir ?? '') : '');
+
+  if (!workingDir || !existsSync(workingDir)) {
+    return {
+      taskId,
+      workingDir,
+      branch: task.branch,
+      changedFilesCount: 0,
+      changedFiles: [],
+      diffStat: '',
+      diff: '',
+      truncated: false,
+      capturedAt: new Date().toISOString(),
+    };
+  }
+
+  const safeGitPrefix = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false'];
+
+  let branch = task.branch;
+  try {
+    const { stdout } = await execFileAsync('git', [...safeGitPrefix, 'rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: workingDir,
+      timeout: 4_000,
+    });
+    const resolved = stdout.toString().trim();
+    if (resolved) branch = resolved;
+  } catch { /* non-git dir */ }
+
+  let changedFiles: string[] = [];
+  try {
+    const { stdout } = await execFileAsync('git', [...safeGitPrefix, 'status', '--porcelain', '-uall'], {
+      cwd: workingDir,
+      timeout: 5_000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    changedFiles = stdout
+      .toString()
+      .split('\n')
+      .filter((l) => l.length >= 4)
+      .map((l) => l.slice(3).trim())
+      .filter(Boolean);
+  } catch { /* ignore */ }
+
+  let diffStat = '';
+  try {
+    const { stdout } = await execFileAsync('git', [...safeGitPrefix, 'diff', '--stat', 'HEAD'], {
+      cwd: workingDir,
+      timeout: 5_000,
+      maxBuffer: 1024 * 1024,
+    });
+    diffStat = stdout.toString().trim();
+  } catch { /* ignore */ }
+
+  let rawDiff = '';
+  try {
+    const { stdout } = await execFileAsync('git', [...safeGitPrefix, 'diff', 'HEAD'], {
+      cwd: workingDir,
+      timeout: 8_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    rawDiff = stdout.toString();
+  } catch { /* ignore */ }
+
+  const MAX_DIFF_CHARS = 48_000;
+  const truncated = rawDiff.length > MAX_DIFF_CHARS;
+  const diff = truncated ? `${rawDiff.slice(0, MAX_DIFF_CHARS)}\n\n... [diff truncated at 48KB]` : rawDiff;
+
+  return {
+    taskId,
+    workingDir,
+    branch,
+    changedFilesCount: changedFiles.length,
+    changedFiles: changedFiles.slice(0, 60),
+    diffStat,
+    diff,
+    truncated,
+    capturedAt: new Date().toISOString(),
+  };
+}
+
+export interface SteerTaskResult {
+  taskId: string;
+  wasRunning: boolean;
+  status: string;
+  summary: string;
+}
+
+/**
+ * Mid-Run Interrupt & Steer:
+ * Injects an urgent operator steering directive into a task's active cycle, interrupts any
+ * currently running CLI attempt cleanly WITHOUT marking the task blocked or losing its
+ * worktree/session, and immediately re-enqueues execution with the new guidance.
+ */
+export function steerTaskMidRun(
+  taskId: string,
+  directive: string,
+  options?: { autoStart?: boolean },
+): SteerTaskResult {
+  const cleanDirective = directive.trim();
+  if (!cleanDirective) {
+    throw new AppError(400, 'Steering directive cannot be empty');
+  }
+
+  const db = getDb();
+  const task = db
+    .prepare('SELECT id, pipeline_id, name, agent_id, model, status FROM tasks WHERE id = ?')
+    .get(taskId) as {
+      id: string;
+      pipeline_id: string;
+      name: string;
+      agent_id: string;
+      model: string;
+      status: string;
+    } | undefined;
+
+  if (!task) throw new AppError(404, `Task not found: ${taskId}`);
+
+  const steerPrompt = [
+    '## Operator Mid-Run Steering Directive (HIGHEST PRIORITY)',
+    'The human operator inspected your live worktree progress and interrupted the previous attempt to steer your approach:',
+    '',
+    cleanDirective,
+    '',
+    'Follow this updated direction immediately while preserving any valid work already on disk in this worktree.',
+  ].join('\n');
+
+  queuePendingFollowUp({
+    taskId,
+    content: steerPrompt,
+    agentId: task.agent_id,
+    modelUsed: task.model,
+    provider: getProviderKey(task.model),
+  });
+
+  const isRunningInPool = workerPool.isRunning(taskId);
+  const wasRunning = isRunningInPool || task.status === 'running';
+  if (wasRunning) {
+    db.prepare(
+      "UPDATE tasks SET status = 'queued', iteration = MAX(0, iteration - 1), current_run_id = NULL, resume_at = NULL WHERE id = ?",
+    ).run(taskId);
+  } else if (
+    ['blocked', 'failed', 'rejected', 'completed', 'awaiting_approval', 'rate_limited', 'auth_required', 'skipped'].includes(task.status)
+  ) {
+    db.prepare(
+      "UPDATE tasks SET status = 'queued', iteration = 0, retry_count = 0, current_run_id = NULL, resume_at = NULL WHERE id = ?",
+    ).run(taskId);
+  }
+
+  db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)')
+    .run(
+      task.pipeline_id,
+      logTimestamp(),
+      'info',
+      `[Steer] Operator steered '${task.name}'${wasRunning ? ' mid-run (interrupted & resumed on same worktree)' : ''}: ${cleanDirective.slice(0, 140)}`,
+    );
+
+  recalcPipelineStatus(task.pipeline_id);
+
+  const depCheck = checkDependenciesSatisfied(taskId);
+  const shouldDispatch = options?.autoStart !== false && depCheck.ok;
+  const steeredJob = {
+    taskId,
+    pipelineId: task.pipeline_id,
+    taskName: task.name,
+    execute: () => runTask(taskId, steerPrompt),
+  };
+
+  if (isRunningInPool) {
+    // Wait strictly for Attempt #1 to terminate and persist session_id before launching Attempt #2
+    workerPool.interruptAndRequeueForSteering(taskId, shouldDispatch ? steeredJob : undefined);
+    if (shouldDispatch) {
+      db.prepare("UPDATE pipelines SET status = 'running' WHERE id = ?").run(task.pipeline_id);
+    }
+  } else if (shouldDispatch) {
+    workerPool.enqueue(steeredJob);
+    db.prepare("UPDATE pipelines SET status = 'running' WHERE id = ?").run(task.pipeline_id);
+  }
+
+  return {
+    taskId,
+    wasRunning,
+    status: depCheck.ok ? 'queued' : 'waiting_deps',
+    summary: wasRunning
+      ? `Interrupted '${task.name}' cleanly and scheduled steered continuation on existing worktree.`
+      : `Queued '${task.name}' with operator steering directive.`,
+  };
+}
+
+/** Orphan & durable queue recovery: reclaim stale leases + running tasks on startup, then auto-resume */
 export function recoverOrphans(): number {
   const db = getDb();
   // Clear any stale preview server pointers left behind by an unclean shutdown
@@ -464,48 +703,33 @@ export function recoverOrphans(): number {
     db.prepare('UPDATE pipelines SET preview_url = NULL, preview_port = NULL WHERE preview_url IS NOT NULL OR preview_port IS NOT NULL').run();
   } catch { /* older schema without preview columns */ }
 
-  const orphans = db.prepare("SELECT * FROM tasks WHERE status IN ('running', 'pending_requeue')").all() as TaskRow[];
-
-  if (orphans.length === 0) return 0;
-
-  const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
-
-  const affectedPipelines = [...new Set(orphans.map((t) => t.pipeline_id))];
-
-  const run = db.transaction(() => {
-    for (const task of orphans) {
-      db.prepare('UPDATE tasks SET status = ? WHERE id = ?').run('queued', task.id);
-      insertLog.run(task.pipeline_id, logTimestamp(), 'warning',
-        `'${task.name}' recovered from orphan running state → queued`);
-
-      // Also mark any running execution_runs as failed
-      db.prepare("UPDATE execution_runs SET status = 'failed', error_message = 'Server restart — orphan recovery', completed_at = ? WHERE task_id = ? AND status = 'running'")
-        .run(new Date().toISOString(), task.id);
-    }
-
-    // Recalc pipeline statuses
-    for (const pid of affectedPipelines) {
-      recalcPipelineStatus(pid);
-    }
-  });
-
-  run();
-  console.log(`[PipelineRunner] Recovered ${orphans.length} orphan tasks`);
-
-  // Re-enqueue tasks whose dependencies are all completed.
-  // startPipeline scans for queued tasks with satisfied deps and enqueues them.
-  for (const pid of affectedPipelines) {
-    try {
-      const result = startPipeline(pid);
-      if (result.started.length > 0) {
-        console.log(`[PipelineRunner] Auto-resumed ${result.started.length} task(s) in pipeline ${pid}`);
+  // Reset any pending_requeue tasks first
+  const requeueRows = db.prepare("SELECT id, pipeline_id, name FROM tasks WHERE status = 'pending_requeue'")
+    .all() as Array<{ id: string; pipeline_id: string; name: string }>;
+  if (requeueRows.length > 0) {
+    const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
+    db.transaction(() => {
+      for (const task of requeueRows) {
+        db.prepare("UPDATE tasks SET status = 'queued', current_run_id = NULL WHERE id = ?").run(task.id);
+        insertLog.run(task.pipeline_id, logTimestamp(), 'warning', `'${task.name}' recovered from pending_requeue → queued`);
       }
-    } catch (err) {
-      console.warn(`[PipelineRunner] Failed to auto-resume pipeline ${pid}:`, (err as Error).message);
-    }
+    })();
   }
 
-  return orphans.length;
+  const report = recoverDurableQueue({
+    activeTaskIds: new Set(workerPool.getRunningTaskIds()),
+    startupMode: true,
+    resumePipeline: (pid) => startPipeline(pid),
+  });
+
+  const totalRecovered = report.recoveredTasks + requeueRows.length;
+  if (totalRecovered > 0 || report.expiredLeases > 0 || report.resumedTaskIds.length > 0) {
+    console.log(
+      `[DurableQueue] Recovered ${totalRecovered} task(s), ${report.expiredLeases} expired lease(s), auto-resumed ${report.resumedTaskIds.length} task(s)`,
+    );
+  }
+
+  return totalRecovered;
 }
 
 const finalDeliveryInFlight = new Set<string>();
@@ -800,6 +1024,21 @@ export function setupCascadeListener(): void {
       }
     }
 
+    // 1b. Closed-loop PR Review / CI Failure Fixer: auto-merge & push back to PR branch
+    if (
+      completedTask
+      && (completedTask.name.startsWith('PR Review Fix (#') || completedTask.name.startsWith('CI Failure Fix (#'))
+    ) {
+      try {
+        finalizePrFeedbackFixerTask(data.taskId);
+      } catch (err) {
+        console.warn(`[PRLoop] Auto-finalize skipped for ${data.taskId}:`, (err as Error).message);
+      }
+      // PR feedback fixers are out-of-band maintenance tasks — do not re-trigger
+      // stage merge-train, wave replan, or final factory delivery.
+      return;
+    }
+
     // 2. In autopilot mode, run Stage Auto-Merge Train whenever an entire stage finishes
     if (pipeline.autonomy_mode === 'autopilot' && completedTask) {
       try {
@@ -815,6 +1054,13 @@ export function setupCascadeListener(): void {
             stage: completedTask.stage,
           });
           runStageMergeTrain(pipeline.id, completedTask.stage);
+          // AgentFlow 3.0: Dynamically refine remaining downstream wave tasks based on completed wave artifacts
+          void runWaveDynamicReplan({
+            pipelineId: pipeline.id,
+            completedStage: completedTask.stage,
+          }).catch((err) => {
+            console.warn(`[RePlanner] Wave replan skipped for ${pipeline.id}:`, (err as Error).message);
+          });
         }
       } catch (err) {
         console.warn(`[MergeTrain] Stage auto-merge skipped for ${pipeline.id}:`, (err as Error).message);

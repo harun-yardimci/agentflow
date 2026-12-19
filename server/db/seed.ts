@@ -103,6 +103,13 @@ const DEFAULT_SETTINGS = [
   { key: 'approval_mode', value: 'manual' },
   { key: 'auto_spawn_follow_ups', value: 'false' },
   { key: 'max_spawned_tasks_per_completion', value: '10' },
+  // AgentFlow 3.0 autonomous factory defaults
+  { key: 'durable_auto_resume', value: 'true' },
+  { key: 'cross_provider_failover', value: 'true' },
+  { key: 'scope_enforcement', value: 'warn' },
+  { key: 'agent_sandbox_enabled', value: 'false' },
+  { key: 'agent_sandbox_image', value: 'agentflow-sandbox:3.0' },
+  { key: 'dynamic_replanning', value: 'true' },
 ];
 
 export function seedDatabase(db: Database.Database): void {

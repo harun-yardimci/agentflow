@@ -5,6 +5,7 @@ import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { getProviderKey } from '../lib/provider-utils.js';
+import { serializeOverlappingTasks } from '../engine/scope-guard.js';
 import { createExecutor } from '../executor/index.js';
 import { createVerificationGate, listPipelineGates, type GateType } from '../engine/verification-runner.js';
 import { getBlueprint } from './blueprint-service.js';
@@ -911,6 +912,11 @@ Return ONLY valid JSON matching this schema:
           `AI Architect generated SPEC.md, ${createdIds.length} task(s), and +${addedGateCount} gate(s)`,
         );
     })();
+
+    // Auto-serialize any same-stage tasks with overlapping ownedPaths immediately after plan creation
+    try {
+      serializeOverlappingTasks(input.pipelineId);
+    } catch { /* non-fatal */ }
   }
 
   return {

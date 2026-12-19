@@ -2,12 +2,13 @@ import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { eventBus } from './event-bus.js';
-import { pausePipeline, startPipeline } from './pipeline-runner.js';
+import { pausePipeline, startPipeline, steerTaskMidRun } from './pipeline-runner.js';
 import { runStageMergeTrain } from './merge-train.js';
 import { recalcPipelineStatus } from '../services/pipeline-service.js';
 import { getPipelineBudgetStatus } from './budget-guard.js';
 import { workerPool } from './worker-pool.js';
 import { runTask } from './task-runner.js';
+import { rankDocumentsBm25 } from '../lib/bm25.js';
 
 export interface BlackboardEntry {
   id: string;
@@ -34,7 +35,7 @@ interface BlackboardRow {
 }
 
 export interface DirectiveResult {
-  action: 'paused' | 'resumed' | 'budget_updated' | 'merge_train' | 'task_injected';
+  action: 'paused' | 'resumed' | 'budget_updated' | 'merge_train' | 'task_steered' | 'task_injected';
   summary: string;
   taskId?: string;
   details?: Record<string, unknown>;
@@ -64,6 +65,47 @@ export function listBlackboard(pipelineId: string, category?: string): Blackboar
     : db.prepare('SELECT * FROM blackboard_entries WHERE pipeline_id = ? ORDER BY updated_at DESC').all(pipelineId) as BlackboardRow[];
 
   return rows.map(toBlackboard);
+}
+
+/**
+ * Retrieve the most semantically relevant Blackboard entries for a task via BM25,
+ * always keeping recent high-priority `contract`/`spec`/`directive` entries in context.
+ */
+export function searchBlackboardSemantic(
+  pipelineId: string,
+  queryText: string,
+  limit = 12,
+): BlackboardEntry[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM blackboard_entries WHERE pipeline_id = ? ORDER BY updated_at DESC LIMIT 80')
+    .all(pipelineId) as BlackboardRow[];
+
+  if (rows.length === 0) return [];
+  const entries = rows.map(toBlackboard);
+  if (entries.length <= limit) return entries;
+
+  const ranked = rankDocumentsBm25(
+    queryText,
+    entries.map((entry) => ({
+      item: entry,
+      text: `${entry.category} ${entry.key} ${entry.value}`,
+      boost: entry.category === 'contract' || entry.category === 'spec' || entry.category === 'directive' ? 1.5 : 1.0,
+    })),
+    { limit },
+  ).map((r) => r.item);
+
+  // Fill any remaining slots with the newest entries (preserving pinned contracts/directives)
+  const seen = new Set(ranked.map((e) => e.id));
+  const combined = [...ranked];
+  for (const entry of entries) {
+    if (combined.length >= limit) break;
+    if (!seen.has(entry.id)) {
+      combined.push(entry);
+      seen.add(entry.id);
+    }
+  }
+  return combined;
 }
 
 export function upsertBlackboardEntry(input: {
@@ -205,6 +247,41 @@ export function handleDirectorDirective(
         : `Merged ${train.mergedTaskIds.length} branch(es) into ${train.integrationBranch}.`,
       details: { ...train },
     };
+  }
+
+  // 4b. Mid-run steering command (`steer <directive>` / `yönlendir <directive>`)
+  // Deliberately avoids matching plain English words like "Redirect /login to /dashboard"
+  const steerMatch = directive.match(/^(?:steer|yönlendir|yonlendir)\s*[:\-]?\s+(.+)$/i);
+  if (steerMatch?.[1]) {
+    const steerText = steerMatch[1].trim();
+    const runningTasks = db
+      .prepare("SELECT id, name FROM tasks WHERE pipeline_id = ? AND status = 'running' AND archived_at IS NULL")
+      .all(pipelineId) as Array<{ id: string; name: string }>;
+    if (runningTasks.length > 0) {
+      const steeredIds: string[] = [];
+      for (const rt of runningTasks) {
+        steerTaskMidRun(rt.id, steerText, { autoStart: options?.autoStart });
+        steeredIds.push(rt.id);
+      }
+      upsertBlackboardEntry({
+        pipelineId,
+        category: 'steering',
+        key: `steer_${Date.now()}`,
+        value: steerText,
+      });
+      eventBus.emit('director:directive', {
+        pipelineId,
+        pipelineName: pipeline.name,
+        status: 'running',
+        directive: steerText,
+        action: 'task_steered',
+      });
+      return {
+        action: 'task_steered',
+        summary: `Steered ${steeredIds.length} active agent(s) mid-run: "${steerText.slice(0, 80)}"`,
+        details: { steeredIds },
+      };
+    }
   }
 
   // 5. Default: Inject an aligned autonomous task into the active stage + post to blackboard
