@@ -11,12 +11,18 @@ import type {
   ConversationMessage,
   DependencyCondition,
   DirectiveResult,
+  DurableQueueStatus,
+  DynamicReplanResult,
+  EvalRunRecord,
   ExecutionRun,
   FactoryBlueprint,
+  FactoryEvalScorecard,
   GateArtifact,
   GateRunRecord,
   GateType,
+  GitHubDeliveryStatus,
   GuardrailPolicy,
+  LiveBenchmarkScenario,
   LogEntry,
   MergeTrainResult,
   Pipeline,
@@ -24,14 +30,23 @@ import type {
   PipelineStage,
   PlaybookCategory,
   PlaybookEntry,
+  PlaywrightStatus,
   PolicyAction,
   PolicyCategory,
+  PrFeedbackSyncResult,
   PreviewSession,
+  ProvisionGitHubRepoResult,
+  RemoteAuthStatus,
+  ReplanHistoryEntry,
+  RepoMapSummary,
   Routine,
+  SandboxBuildResult,
   SandboxStatus,
+  SteerTaskResult,
   Task,
   TaskCheckpoint,
   TaskCycle,
+  TaskLiveDiff,
   UsageAnalytics,
   VerificationGate,
   VerificationSummary,
@@ -58,6 +73,7 @@ const BASE = '/api';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
@@ -1047,3 +1063,124 @@ export const fetchSandboxStatus = (refresh = false) =>
 
 export const fetchWebhookDeliveries = () =>
   request<WebhookDelivery[]>('/webhooks/deliveries');
+
+// ─── AgentFlow 3.0: Durable Queue, Evals, Repo-Map, Dynamic Re-Planner & PR Sync ───
+
+export const fetchDurableQueueStatus = () =>
+  request<DurableQueueStatus>('/autonomy/queue/status');
+
+export const recoverDurableQueueNow = (options?: { autoResume?: boolean }) =>
+  request<{ recoveredTasks: number; expiredLeases: number; requeuedPipelines: string[]; resumedTaskIds: string[] }>(
+    '/autonomy/queue/recover',
+    {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    },
+  );
+
+export const fetchEvalScorecard = (days = 30) =>
+  request<FactoryEvalScorecard>(`/autonomy/evals/scorecard?days=${days}`);
+
+export const runFactoryEvalSuite = (suiteName = 'autonomy-v30-core') =>
+  request<EvalRunRecord>('/autonomy/evals/run', {
+    method: 'POST',
+    body: JSON.stringify({ suiteName }),
+  });
+
+export const fetchFactoryRepoMap = (pipelineId: string, options?: { refresh?: boolean; write?: boolean }) => {
+  const qs = new URLSearchParams();
+  if (options?.refresh) qs.set('refresh', 'true');
+  if (options?.write) qs.set('write', 'true');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<RepoMapSummary>(`/factory/${pipelineId}/repo-map${suffix}`);
+};
+
+export const triggerFactoryReplan = (
+  pipelineId: string,
+  options?: { completedStage?: number; force?: boolean; skipLlm?: boolean },
+) =>
+  request<DynamicReplanResult>(`/factory/${pipelineId}/replan`, {
+    method: 'POST',
+    body: JSON.stringify(options ?? {}),
+  });
+
+export const fetchFactoryReplanHistory = (pipelineId: string) =>
+  request<ReplanHistoryEntry[]>(`/factory/${pipelineId}/replan/history`);
+
+export const serializeFactoryScope = (pipelineId: string) =>
+  request<{ pipelineId: string; serializedCount: number }>(`/factory/${pipelineId}/serialize-scope`, {
+    method: 'POST',
+  });
+
+export const syncFactoryPrFeedback = (pipelineId: string, autoStart = false) =>
+  request<PrFeedbackSyncResult>(`/factory/${pipelineId}/sync-pr-feedback`, {
+    method: 'POST',
+    body: JSON.stringify({ autoStart }),
+  });
+
+export const buildSandboxImage = (imageTag?: string) =>
+  request<SandboxBuildResult>('/sandbox/build', {
+    method: 'POST',
+    body: JSON.stringify(imageTag ? { imageTag } : {}),
+  });
+
+export const fetchPlaywrightStatus = () =>
+  request<PlaywrightStatus>('/autonomy/playwright/status');
+
+export const fetchTaskLiveDiff = (taskId: string) =>
+  request<TaskLiveDiff>(`/tasks/${taskId}/live-diff`);
+
+export const steerTaskMidRun = (taskId: string, directive: string) =>
+  request<SteerTaskResult>(`/tasks/${taskId}/steer`, {
+    method: 'POST',
+    body: JSON.stringify({ directive }),
+  });
+
+export const fetchFactoryGitHubStatus = (pipelineId: string) =>
+  request<GitHubDeliveryStatus>(`/factory/${pipelineId}/github/status`);
+
+export const provisionFactoryGitHubRepo = (
+  pipelineId: string,
+  options?: { repoName?: string; visibility?: 'private' | 'public'; ensureCi?: boolean; pushInitial?: boolean },
+) =>
+  request<ProvisionGitHubRepoResult>(`/factory/${pipelineId}/github/create-repo`, {
+    method: 'POST',
+    body: JSON.stringify(options ?? {}),
+  });
+
+export const ensureFactoryCiWorkflow = (pipelineId: string, overwrite = false) =>
+  request<{ path: string; created: boolean; stack: string }>(`/factory/${pipelineId}/github/ci-workflow`, {
+    method: 'POST',
+    body: JSON.stringify({ overwrite }),
+  });
+
+export const fetchLiveBenchmarks = () =>
+  request<LiveBenchmarkScenario[]>('/autonomy/evals/benchmarks');
+
+export const runLiveBenchmark = (data: { scenarioId: string; models: string[]; timeoutMs?: number }) =>
+  request<EvalRunRecord>('/autonomy/evals/benchmark', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+
+export const fetchAuthStatus = () =>
+  request<RemoteAuthStatus>('/auth/status');
+
+export const loginWithApiToken = (token: string) =>
+  request<{ ok: boolean; authenticated: boolean }>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  });
+
+export const logoutApiSession = () =>
+  request<{ ok: boolean }>('/auth/logout', { method: 'POST' });
+
+export const rotateRemoteApiToken = () =>
+  request<{ token: string; message: string }>('/autonomy/auth/rotate-token', {
+    method: 'POST',
+  });
+
+export const disableRemoteAuth = () =>
+  request<{ disabled: boolean; envTokenActive: boolean }>('/autonomy/auth/disable', {
+    method: 'POST',
+  });

@@ -32,7 +32,7 @@ export function TopBar({ page, setPage, pendingCount }: TopBarProps) {
           AgentFlow
         </span>
         <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[9px] font-semibold text-emerald-300">
-          2.0
+          3.0
         </span>
       </div>
 

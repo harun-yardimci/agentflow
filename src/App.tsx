@@ -5,6 +5,7 @@ import { AgentProvider } from '@/context/AgentContext';
 import { ModelProvider } from '@/context/ModelContext';
 import { TelemetryProvider, useTelemetry } from '@/context/TelemetryContext';
 import SetupCheck from '@/components/onboarding/SetupCheck';
+import { AuthGateOverlay } from '@/components/factory/AuthGateOverlay';
 import { TopBar } from '@/components/layout/TopBar';
 import { FactoryHudPage } from '@/components/factory/FactoryHudPage';
 import { BlueprintsPage } from '@/components/factory/BlueprintsPage';
@@ -28,7 +29,7 @@ function AppContent() {
     return (
       <div className="reactor-void flex h-screen items-center justify-center">
         <span className="font-mono text-xs tracking-widest text-zinc-400 uppercase">
-          Connecting to AgentFlow 2.0 Factory Engine...
+          Connecting to AgentFlow 3.0 Factory Engine...
         </span>
       </div>
     );
@@ -72,16 +73,18 @@ function AppContent() {
 
 export default function App() {
   return (
-    <SetupCheck>
-      <PipelineProvider>
-        <TelemetryProvider>
-          <ModelProvider>
-            <AgentProvider>
-              <AppContent />
-            </AgentProvider>
-          </ModelProvider>
-        </TelemetryProvider>
-      </PipelineProvider>
-    </SetupCheck>
+    <AuthGateOverlay>
+      <SetupCheck>
+        <PipelineProvider>
+          <TelemetryProvider>
+            <ModelProvider>
+              <AgentProvider>
+                <AppContent />
+              </AgentProvider>
+            </ModelProvider>
+          </TelemetryProvider>
+        </PipelineProvider>
+      </SetupCheck>
+    </AuthGateOverlay>
   );
 }

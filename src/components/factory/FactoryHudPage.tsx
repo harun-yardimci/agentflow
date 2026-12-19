@@ -16,6 +16,8 @@ import type {
   Pipeline,
   PipelineContract,
   PreviewSession,
+  ReplanHistoryEntry,
+  RepoMapSummary,
   Task,
   VerificationGate,
 } from '@/types';
@@ -125,6 +127,8 @@ export function FactoryHudPage({
   const [gates, setGates] = useState<VerificationGate[]>([]);
   const [blackboard, setBlackboard] = useState<BlackboardEntry[]>([]);
   const [preview, setPreview] = useState<PreviewSession | null>(null);
+  const [repoMap, setRepoMap] = useState<RepoMapSummary | null>(null);
+  const [replanHistory, setReplanHistory] = useState<ReplanHistoryEntry[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
   // Inline forms & feedback
@@ -135,12 +139,33 @@ export function FactoryHudPage({
   const [newGateType, setNewGateType] = useState<GateType>('command');
   const [newGateCmd, setNewGateCmd] = useState('');
   const [previewCmd, setPreviewCmd] = useState('');
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [busyActions, setBusyActions] = useState<Set<string>>(() => new Set());
+
+  const isBusy = useCallback((key: string) => busyActions.has(key), [busyActions]);
+  const withBusy = useCallback(async (key: string, fn: () => Promise<void>) => {
+    setBusyActions((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    try {
+      await fn();
+    } finally {
+      setBusyActions((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  }, []);
 
   const pipeline = useMemo<Pipeline | undefined>(
     () => pipelines.find((p) => p.id === selectedPipelineId) ?? pipelines[0],
     [pipelines, selectedPipelineId],
   );
+  const activePipelineIdRef = useRef<string | undefined>(pipeline?.id);
+  activePipelineIdRef.current = pipeline?.id;
 
   const selectedTask = useMemo<Task | null>(
     () => pipeline?.tasks.find((t) => t.id === selectedTaskId) ?? null,
@@ -168,36 +193,54 @@ export function FactoryHudPage({
   const metaRequestIdRef = useRef(0);
   const lastMetaPipelineRef = useRef<string | null>(null);
 
-  const loadFactoryMeta = useCallback(async (pid: string, forceSpecReset = false) => {
-    const reqId = ++metaRequestIdRef.current;
-    const [ctr, gt, bb, pv] = await Promise.allSettled([
-      api.fetchFactoryContract(pid),
-      api.fetchPipelineGates(pid),
-      api.fetchBlackboard(pid),
-      api.fetchPreviewStatus(pid),
-    ]);
-    if (reqId !== metaRequestIdRef.current) return;
+  const loadFactoryMeta = useCallback(
+    async (pid: string, options?: { forceSpecReset?: boolean; includeRepoMap?: boolean }) => {
+      const reqId = ++metaRequestIdRef.current;
+      const includeRepoMap = options?.includeRepoMap ?? false;
+      const [ctr, gt, bb, pv, rm, rph] = await Promise.allSettled([
+        api.fetchFactoryContract(pid),
+        api.fetchPipelineGates(pid),
+        api.fetchBlackboard(pid),
+        api.fetchPreviewStatus(pid),
+        includeRepoMap ? api.fetchFactoryRepoMap(pid) : Promise.resolve(null),
+        includeRepoMap ? api.fetchFactoryReplanHistory(pid) : Promise.resolve(null),
+      ]);
+      if (reqId !== metaRequestIdRef.current || activePipelineIdRef.current !== pid) return;
 
-    if (ctr.status === 'fulfilled') {
-      setContract(ctr.value);
-      if (forceSpecReset || !specDirtyRef.current) {
-        setSpecDraft(ctr.value?.specMarkdown ?? '');
-        setSpecDirty(false);
+      if (ctr.status === 'fulfilled') {
+        setContract(ctr.value);
+        if (options?.forceSpecReset || !specDirtyRef.current) {
+          setSpecDraft(ctr.value?.specMarkdown ?? '');
+          setSpecDirty(false);
+        }
       }
-    }
-    if (gt.status === 'fulfilled') setGates(gt.value);
-    if (bb.status === 'fulfilled') setBlackboard(bb.value);
-    if (pv.status === 'fulfilled') setPreview(pv.value);
-  }, []);
+      if (gt.status === 'fulfilled') setGates(gt.value);
+      if (bb.status === 'fulfilled') setBlackboard(bb.value);
+      if (pv.status === 'fulfilled') setPreview(pv.value);
+      if (includeRepoMap && rm.status === 'fulfilled' && rm.value) setRepoMap(rm.value);
+      if (includeRepoMap && rph.status === 'fulfilled' && rph.value) setReplanHistory(rph.value);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!pipeline?.id) return;
     const switchedPipeline = lastMetaPipelineRef.current !== pipeline.id;
     lastMetaPipelineRef.current = pipeline.id;
     if (switchedPipeline) {
+      setContract(null);
+      setSpecDraft('');
       setSpecDirty(false);
+      setGates([]);
+      setBlackboard([]);
+      setPreview(null);
+      setRepoMap(null);
+      setReplanHistory([]);
     }
-    void loadFactoryMeta(pipeline.id, switchedPipeline);
+    void loadFactoryMeta(pipeline.id, {
+      forceSpecReset: switchedPipeline,
+      includeRepoMap: hudMode === 'spec_gates',
+    });
   }, [pipeline?.id, hudMode, loadFactoryMeta]);
 
   useEffect(() => {
@@ -237,13 +280,15 @@ export function FactoryHudPage({
 
   const handleSendDirective = async () => {
     if (!pipeline || !directiveText.trim()) return;
+    const targetPid = pipeline.id;
     setSendingDirective(true);
     try {
-      const res = await api.sendDirectorDirective(pipeline.id, directiveText.trim(), true);
+      const res = await api.sendDirectorDirective(targetPid, directiveText.trim(), true);
+      if (activePipelineIdRef.current !== targetPid) return;
       setDirectiveText('');
       flashToast(`Director: ${res.summary}`);
       await refresh();
-      await loadFactoryMeta(pipeline.id);
+      await loadFactoryMeta(targetPid, { includeRepoMap: hudMode === 'spec_gates' });
     } catch (err) {
       flashToast(err instanceof Error ? err.message : 'Directive failed');
     } finally {
@@ -253,105 +298,193 @@ export function FactoryHudPage({
 
   const handleMergeTrain = async () => {
     if (!pipeline) return;
-    setBusyAction('merge');
-    try {
-      const res = await api.runFactoryMergeTrain(pipeline.id);
-      if (res.conflictTaskId) {
-        flashToast(`Merge conflict detected — spawned fixer ${res.fixerTaskId}`);
-      } else {
-        flashToast(`Merged ${res.mergedTaskIds.length} branch(es) into ${res.integrationBranch}`);
+    const targetPid = pipeline.id;
+    await withBusy('merge', async () => {
+      try {
+        const res = await api.runFactoryMergeTrain(targetPid);
+        if (res.conflictTaskId) {
+          flashToast(`Merge conflict detected — spawned fixer ${res.fixerTaskId}`);
+        } else {
+          flashToast(`Merged ${res.mergedTaskIds.length} branch(es) into ${res.integrationBranch}`);
+        }
+        await refresh();
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Merge train failed');
       }
-      await refresh();
-    } catch (err) {
-      flashToast(err instanceof Error ? err.message : 'Merge train failed');
-    } finally {
-      setBusyAction(null);
-    }
+    });
   };
 
   const handleDeliverPr = async () => {
     if (!pipeline) return;
-    setBusyAction('pr');
-    try {
-      const res = await api.deliverFactoryPr(pipeline.id);
-      flashToast(`PR created: ${res.prUrl}`);
-    } catch (err) {
-      flashToast(err instanceof Error ? err.message : 'PR delivery failed');
-    } finally {
-      setBusyAction(null);
-    }
+    const targetPid = pipeline.id;
+    await withBusy('pr', async () => {
+      try {
+        const res = await api.deliverFactoryPr(targetPid);
+        flashToast(`PR created: ${res.prUrl}`);
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'PR delivery failed');
+      }
+    });
+  };
+
+  const handleSyncPrFeedback = async () => {
+    if (!pipeline) return;
+    const targetPid = pipeline.id;
+    await withBusy('pr_sync', async () => {
+      try {
+        const res = await api.syncFactoryPrFeedback(targetPid, false);
+        flashToast(res.summary);
+        if (res.fixerTaskId) {
+          await refresh();
+        }
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'PR feedback sync failed');
+      }
+    });
+  };
+
+  const handleProvisionGitHubRepo = async () => {
+    if (!pipeline) return;
+    const targetPid = pipeline.id;
+    await withBusy('gh_repo', async () => {
+      try {
+        const res = await api.provisionFactoryGitHubRepo(targetPid, {
+          visibility: 'private',
+          ensureCi: true,
+          pushInitial: true,
+        });
+        flashToast(res.summary);
+        await refresh();
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'GitHub repo provisioning failed');
+      }
+    });
+  };
+
+  const handleRefreshRepoMap = async () => {
+    if (!pipeline) return;
+    const targetPid = pipeline.id;
+    await withBusy('repo_map', async () => {
+      try {
+        const res = await api.fetchFactoryRepoMap(targetPid, { refresh: true, write: true });
+        if (activePipelineIdRef.current !== targetPid) return;
+        setRepoMap(res);
+        flashToast(`Repo-Map indexed ${res.fileCount} files (${res.symbolCount} exports, ${res.routeCount} routes)`);
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Repo-Map refresh failed');
+      }
+    });
+  };
+
+  const handleTriggerReplan = async () => {
+    if (!pipeline) return;
+    const targetPid = pipeline.id;
+    await withBusy('replan', async () => {
+      try {
+        const res = await api.triggerFactoryReplan(targetPid, { force: true });
+        if (activePipelineIdRef.current !== targetPid) return;
+        await Promise.all([refresh(), loadFactoryMeta(targetPid, { includeRepoMap: true })]);
+        flashToast(res.summary);
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Dynamic replan failed');
+      }
+    });
   };
 
   const handleSaveSpecDraft = async () => {
     if (!pipeline) return;
-    setBusyAction('save_spec');
-    try {
-      const saved = await api.saveFactoryContract(pipeline.id, {
-        specMarkdown: specDraft,
-      });
-      setContract(saved);
-      setSpecDirty(false);
-      flashToast(`SPEC v${saved.version} draft saved`);
-    } catch (err) {
-      flashToast(err instanceof Error ? err.message : 'Failed to save SPEC draft');
-    } finally {
-      setBusyAction(null);
-    }
+    const targetPid = pipeline.id;
+    await withBusy('save_spec', async () => {
+      try {
+        const saved = await api.saveFactoryContract(targetPid, {
+          specMarkdown: specDraft,
+        });
+        if (activePipelineIdRef.current !== targetPid) return;
+        setContract(saved);
+        setSpecDirty(false);
+        flashToast(`SPEC v${saved.version} draft saved`);
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Failed to save SPEC draft');
+      }
+    });
   };
 
   const handleFreezeSpec = async () => {
     if (!pipeline) return;
-    setBusyAction('freeze');
-    try {
-      const frozen = await api.freezeFactoryContract(pipeline.id, {
-        specMarkdown: specDraft,
-      });
-      setContract(frozen);
-      setSpecDirty(false);
-      flashToast(`SPEC v${frozen.version} frozen & published to blackboard`);
-      await loadFactoryMeta(pipeline.id, true);
-    } catch (err) {
-      flashToast(err instanceof Error ? err.message : 'Spec freeze failed');
-    } finally {
-      setBusyAction(null);
-    }
+    const targetPid = pipeline.id;
+    await withBusy('freeze', async () => {
+      try {
+        const frozen = await api.freezeFactoryContract(targetPid, {
+          specMarkdown: specDraft,
+        });
+        if (activePipelineIdRef.current !== targetPid) return;
+        setContract(frozen);
+        setSpecDirty(false);
+        flashToast(`SPEC v${frozen.version} frozen & published to blackboard`);
+        await loadFactoryMeta(targetPid, { forceSpecReset: true, includeRepoMap: true });
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Spec freeze failed');
+      }
+    });
   };
 
   const handleGenerateAiPlan = async () => {
     if (!pipeline) return;
-    setBusyAction('ai_plan');
-    try {
-      const allQueued = pipeline.tasks.every((t) => t.status === 'queued');
-      const res = await api.generateAutonomousFactoryPlan(pipeline.id, {
-        replaceExistingTasks: allQueued,
-      });
-      setContract(res.contract);
-      setSpecDraft(res.contract.specMarkdown);
-      setSpecDirty(false);
-      await Promise.all([refresh(), loadFactoryMeta(pipeline.id, true)]);
-      flashToast(
-        res.source === 'ai_architect'
-          ? `AI Architect generated SPEC, ${res.createdIds.length} task(s), +${res.addedGateCount} gate(s)`
-          : `Repo-aware fallback plan applied (+${res.addedGateCount} gate(s))`,
-      );
-    } catch (err) {
-      flashToast(err instanceof Error ? err.message : 'AI Architect planning failed');
-    } finally {
-      setBusyAction(null);
-    }
+    const targetPid = pipeline.id;
+    await withBusy('ai_plan', async () => {
+      try {
+        const allQueued = pipeline.tasks.every((t) => t.status === 'queued');
+        const res = await api.generateAutonomousFactoryPlan(targetPid, {
+          replaceExistingTasks: allQueued,
+        });
+        if (activePipelineIdRef.current !== targetPid) return;
+        setContract(res.contract);
+        setSpecDraft(res.contract.specMarkdown);
+        setSpecDirty(false);
+        await Promise.all([refresh(), loadFactoryMeta(targetPid, { forceSpecReset: true, includeRepoMap: true })]);
+        flashToast(
+          res.source === 'ai_architect'
+            ? `AI Architect generated SPEC, ${res.createdIds.length} task(s), +${res.addedGateCount} gate(s)`
+            : `Repo-aware fallback plan applied (+${res.addedGateCount} gate(s))`,
+        );
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'AI Architect planning failed');
+      }
+    });
+  };
+
+  const handleSerializeScope = async () => {
+    if (!pipeline) return;
+    const targetPid = pipeline.id;
+    await withBusy('serialize', async () => {
+      try {
+        const res = await api.serializeFactoryScope(targetPid);
+        await refresh();
+        flashToast(
+          res.serializedCount > 0
+            ? `Conflict-aware scheduler added ${res.serializedCount} ordering edge(s) for overlapping scopes`
+            : 'No overlapping parallel scopes detected across queued tasks',
+        );
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Scope serialization failed');
+      }
+    });
   };
 
   const handleAddGate = async () => {
     if (!pipeline || !newGateName.trim()) return;
-    if (newGateType !== 'git_clean_commit' && !newGateCmd.trim()) {
-      flashToast(`Please provide a ${newGateType === 'http_health' || newGateType === 'browser_qa' ? 'local URL' : newGateType === 'artifact_exists' ? 'file path' : 'shell command'} for this gate`);
+    const resolvedCmd = newGateType === 'browser_qa' && !newGateCmd.trim()
+      ? 'auto'
+      : newGateCmd.trim();
+    if (newGateType !== 'git_clean_commit' && newGateType !== 'browser_qa' && !resolvedCmd) {
+      flashToast(`Please provide a ${newGateType === 'http_health' ? 'local URL' : newGateType === 'artifact_exists' ? 'file path' : 'shell command'} for this gate`);
       return;
     }
     try {
       await api.createPipelineGate(pipeline.id, {
         name: newGateName.trim(),
         gateType: newGateType,
-        command: newGateCmd.trim(),
+        command: resolvedCmd,
         required: true,
       });
       setNewGateName('');
@@ -376,23 +509,26 @@ export function FactoryHudPage({
 
   const handleStartPreview = async () => {
     if (!pipeline) return;
-    setBusyAction('preview');
-    try {
-      const sess = await api.startFactoryPreview(pipeline.id, previewCmd.trim() || undefined);
-      setPreview(sess);
-      flashToast(`Live preview running at ${sess.url}`);
-      await refresh();
-    } catch (err) {
-      flashToast(err instanceof Error ? err.message : 'Failed to start preview');
-    } finally {
-      setBusyAction(null);
-    }
+    const targetPid = pipeline.id;
+    await withBusy('preview', async () => {
+      try {
+        const sess = await api.startFactoryPreview(targetPid, previewCmd.trim() || undefined);
+        if (activePipelineIdRef.current !== targetPid) return;
+        setPreview(sess);
+        flashToast(`Live preview running at ${sess.url}`);
+        await refresh();
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Failed to start preview');
+      }
+    });
   };
 
   const handleStopPreview = async () => {
     if (!pipeline) return;
+    const targetPid = pipeline.id;
     try {
-      await api.stopFactoryPreview(pipeline.id);
+      await api.stopFactoryPreview(targetPid);
+      if (activePipelineIdRef.current !== targetPid) return;
       setPreview(null);
       flashToast('Preview server stopped');
       await refresh();
@@ -472,15 +608,15 @@ export function FactoryHudPage({
   return (
     <div className="hud-void font-ui relative flex flex-1 flex-col overflow-hidden text-zinc-100">
       {/* ─── TOP OBSIDIAN HUD TELEMETRY RIBBON ─── */}
-      <div className="relative z-20 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-[#020204]/95 px-4 py-2 backdrop-blur-xl">
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#020204]/95 px-4 py-2 backdrop-blur-xl">
         {/* Left: Custom Obsidian Factory Switcher + Status Pulse */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <div className="relative">
             <button
               aria-expanded={showFactoryMenu}
               aria-haspopup="listbox"
               aria-label="Select factory"
-              className="flex items-center gap-2 rounded-full border border-white/[0.1] bg-[#08090d] py-1.5 pr-3 pl-3 font-display text-xs font-semibold text-white transition hover:border-white/[0.24]"
+              className="flex items-center gap-2 rounded-full border border-white/[0.1] bg-[#08090d] py-1.5 pr-2.5 pl-2.5 font-display text-xs font-semibold text-white transition hover:border-white/[0.24]"
               onClick={() => setShowFactoryMenu((v) => !v)}
               type="button"
             >
@@ -492,7 +628,7 @@ export function FactoryHudPage({
                     : 'bg-amber-400',
                 )}
               />
-              <span className="max-w-[180px] truncate">{pipeline?.name ?? 'Select Factory'}</span>
+              <span className="max-w-[155px] truncate">{pipeline?.name ?? 'Select Factory'}</span>
               <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
                 {stats.completed}/{stats.total}
               </span>
@@ -592,7 +728,7 @@ export function FactoryHudPage({
         </div>
 
         {/* Center: Clear 4-Tab Mode Switcher */}
-        <div className="spatial-glass flex items-center gap-0.5 rounded-full p-1 text-[11px]">
+        <div className="spatial-glass flex items-center gap-0.5 rounded-full p-0.5 text-[11px]">
           {(
             [
               ['reactor', 'Reactor'],
@@ -604,7 +740,7 @@ export function FactoryHudPage({
             <button
               key={id}
               className={cn(
-                'cursor-pointer rounded-full px-3.5 py-1 font-medium transition',
+                'cursor-pointer rounded-full px-2.5 py-1 font-medium whitespace-nowrap transition',
                 hudMode === id
                   ? 'bg-white/14 text-white'
                   : 'text-zinc-400 hover:text-zinc-200',
@@ -619,9 +755,9 @@ export function FactoryHudPage({
 
         {/* Right: Telemetry Metrics + Execution Triggers */}
         {pipeline && (
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-1.5 text-xs">
             {/* Live Budget & SSE Gauge */}
-            <div className="hidden items-center gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 font-mono text-[11px] tabular-nums lg:flex">
+            <div className="hidden items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 font-mono text-[10.5px] tabular-nums xl:flex">
               <span className="flex items-center gap-1.5 text-zinc-400">
                 <span
                   className={cn(
@@ -647,7 +783,13 @@ export function FactoryHudPage({
             {pipeline.status === 'running' ? (
               <button
                 className="cursor-pointer rounded-full border border-amber-400/45 bg-amber-500/15 px-3.5 py-1.5 font-mono text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/25"
-                onClick={() => void pausePipeline(pipeline.id)}
+                onClick={async () => {
+                  try {
+                    await pausePipeline(pipeline.id);
+                  } catch (err) {
+                    flashToast(err instanceof Error ? err.message : 'Failed to pause factory');
+                  }
+                }}
                 type="button"
               >
                 Pause
@@ -656,8 +798,12 @@ export function FactoryHudPage({
               <button
                 className="cursor-pointer rounded-full bg-amber-500 px-3.5 py-1.5 font-mono text-[11px] font-semibold text-black shadow-[0_0_16px_rgba(245,158,11,0.25)] transition hover:bg-amber-400"
                 onClick={async () => {
-                  const blocked = await runPipeline(pipeline.id);
-                  if (blocked) flashToast(blocked);
+                  try {
+                    const blocked = await runPipeline(pipeline.id);
+                    if (blocked) flashToast(blocked);
+                  } catch (err) {
+                    flashToast(err instanceof Error ? err.message : 'Failed to start factory');
+                  }
                 }}
                 type="button"
               >
@@ -792,11 +938,15 @@ export function FactoryHudPage({
               onSelectTask={(tid) => setSelectedTaskId((cur) => (cur === tid ? null : tid))}
               onStartTask={(tid) => void startTask(tid)}
               onToggleRun={async () => {
-                if (pipeline.status === 'running') {
-                  await pausePipeline(pipeline.id);
-                } else {
-                  const blocked = await runPipeline(pipeline.id);
-                  if (blocked) flashToast(blocked);
+                try {
+                  if (pipeline.status === 'running') {
+                    await pausePipeline(pipeline.id);
+                  } else {
+                    const blocked = await runPipeline(pipeline.id);
+                    if (blocked) flashToast(blocked);
+                  }
+                } catch (err) {
+                  flashToast(err instanceof Error ? err.message : 'Failed to toggle factory execution');
                 }
               }}
               pipeline={pipeline}
@@ -1020,29 +1170,38 @@ export function FactoryHudPage({
                     {specDirty && (
                       <button
                         className="cursor-pointer whitespace-nowrap rounded-full border border-white/[0.12] bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-white/[0.25] hover:text-white disabled:opacity-50"
-                        disabled={busyAction === 'save_spec'}
+                        disabled={isBusy('save_spec')}
                         onClick={() => void handleSaveSpecDraft()}
                         type="button"
                       >
-                        {busyAction === 'save_spec' ? 'Saving...' : 'Save Draft'}
+                        {isBusy('save_spec') ? 'Saving...' : 'Save Draft'}
                       </button>
                     )}
                     <button
                       className="cursor-pointer whitespace-nowrap rounded-full border border-sky-400/40 bg-sky-500/12 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition hover:bg-sky-500/22 disabled:opacity-50"
-                      disabled={busyAction === 'ai_plan'}
+                      disabled={isBusy('ai_plan')}
                       onClick={() => void handleGenerateAiPlan()}
                       title="Ask the Architect LLM to generate SPEC.md, gates, and non-overlapping tasks from your repo"
                       type="button"
                     >
-                      {busyAction === 'ai_plan' ? 'Planning...' : 'AI Architect Plan'}
+                      {isBusy('ai_plan') ? 'Planning...' : 'AI Architect Plan'}
+                    </button>
+                    <button
+                      className="cursor-pointer whitespace-nowrap rounded-full border border-violet-400/40 bg-violet-500/12 px-2.5 py-1 text-[11px] font-medium text-violet-200 transition hover:bg-violet-500/22 disabled:opacity-50"
+                      disabled={isBusy('replan')}
+                      onClick={() => void handleTriggerReplan()}
+                      title="Inspect live Repo-Map & completed waves to refine remaining queued tasks"
+                      type="button"
+                    >
+                      {isBusy('replan') ? 'Re-Planning...' : 'Re-Plan Waves'}
                     </button>
                     <button
                       className="cursor-pointer whitespace-nowrap rounded-full bg-emerald-400 px-3 py-1 text-[11px] font-semibold text-black transition hover:bg-emerald-300 disabled:opacity-50"
-                      disabled={busyAction === 'freeze'}
+                      disabled={isBusy('freeze')}
                       onClick={() => void handleFreezeSpec()}
                       type="button"
                     >
-                      {busyAction === 'freeze' ? 'Freezing...' : 'Freeze Contract'}
+                      {isBusy('freeze') ? 'Freezing...' : 'Freeze Contract'}
                     </button>
                   </div>
                 </div>
@@ -1128,9 +1287,11 @@ export function FactoryHudPage({
                         placeholder={
                           newGateType === 'artifact_exists'
                             ? 'Relative paths: .agentflow/SPEC.md, README.md'
-                            : newGateType === 'http_health' || newGateType === 'browser_qa'
-                              ? 'Local preview URL: http://localhost:4170/'
-                              : 'Shell command: npm test'
+                            : newGateType === 'browser_qa'
+                              ? 'auto (worktree E2E), /route, or http://localhost:4170/'
+                              : newGateType === 'http_health'
+                                ? 'Local preview URL: http://localhost:4170/'
+                                : 'Shell command: npm test'
                         }
                         value={newGateCmd}
                       />
@@ -1171,6 +1332,59 @@ export function FactoryHudPage({
                           <div className="mt-1 line-clamp-2 text-zinc-300">{b.value}</div>
                         </div>
                       ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live AST / Symbol Repo-Map & Conflict-Aware Scope Serializer (3.0) */}
+                <div className="reactor-card relative space-y-3 overflow-hidden rounded-xl py-5 pr-5 pl-6">
+                  <CardEdgeRail rgb={[167, 139, 250]} steady />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-mono text-[10px] tracking-widest text-violet-300 uppercase">
+                      Live Repo-Map{' '}
+                      {repoMap
+                        ? `(${(repoMap.astMode ?? 'regex').toUpperCase()} · ${repoMap.fileCount} files · ${repoMap.symbolCount} symbols${typeof repoMap.importEdgeCount === 'number' ? ` · ${repoMap.importEdgeCount} edges` : ''})`
+                        : ''}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        className="cursor-pointer rounded-full border border-white/[0.12] bg-white/[0.04] px-2.5 py-0.5 font-mono text-[10px] text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50"
+                        disabled={isBusy('serialize')}
+                        onClick={() => void handleSerializeScope()}
+                        title="Auto-serialize queued tasks with overlapping ownedPaths"
+                        type="button"
+                      >
+                        {isBusy('serialize') ? 'Checking...' : 'Serialize Scope'}
+                      </button>
+                      <button
+                        className="cursor-pointer rounded-full border border-violet-400/35 bg-violet-500/12 px-2.5 py-0.5 font-mono text-[10px] text-violet-200 transition hover:bg-violet-500/22 disabled:opacity-50"
+                        disabled={isBusy('repo_map')}
+                        onClick={() => void handleRefreshRepoMap()}
+                        type="button"
+                      >
+                        {isBusy('repo_map') ? 'Indexing...' : 'Refresh Map'}
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="max-h-40 overflow-auto rounded-lg border border-white/[0.06] bg-[#040508] p-2.5 font-mono text-[10.5px] leading-relaxed text-zinc-300">
+                    {repoMap?.markdown || 'Click "Refresh Map" to generate .agentflow/REPO_MAP.md from this workspace.'}
+                  </pre>
+                  {replanHistory.length > 0 && (
+                    <div className="space-y-1.5 border-t border-white/[0.06] pt-2.5">
+                      <div className="font-mono text-[9.5px] tracking-widest text-zinc-400 uppercase">
+                        Wave Re-Plan History ({replanHistory.length})
+                      </div>
+                      <div className="max-h-28 space-y-1.5 overflow-y-auto font-mono text-[10.5px]">
+                        {replanHistory.slice(0, 5).map((entry) => (
+                          <div key={entry.id} className="rounded-lg border border-white/[0.06] bg-[#040508] px-2.5 py-1.5">
+                            <div className="flex items-center justify-between gap-2 text-violet-300">
+                              <span>Wave {entry.stageIndex + 1} · {entry.source}</span>
+                              <span className="text-[9.5px] text-zinc-500">{entry.createdAt.slice(11, 19)}</span>
+                            </div>
+                            <div className="mt-0.5 line-clamp-2 text-zinc-300">{entry.summary}</div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1239,19 +1453,37 @@ export function FactoryHudPage({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         className="cursor-pointer rounded-full border border-emerald-400/40 bg-emerald-500/15 px-4 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
-                        disabled={busyAction === 'merge'}
+                        disabled={isBusy('merge')}
                         onClick={() => void handleMergeTrain()}
                         type="button"
                       >
-                        {busyAction === 'merge' ? 'Merging...' : 'Run Auto-Merge Train'}
+                        {isBusy('merge') ? 'Merging...' : 'Run Auto-Merge Train'}
+                      </button>
+                      <button
+                        className="cursor-pointer rounded-full border border-amber-400/40 bg-amber-500/15 px-4 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+                        disabled={isBusy('gh_repo')}
+                        onClick={() => void handleProvisionGitHubRepo()}
+                        title="Create private GitHub repo via gh CLI, add .github/workflows/ci.yml, and push initial branch"
+                        type="button"
+                      >
+                        {isBusy('gh_repo') ? 'Provisioning...' : 'GitHub Repo & CI'}
                       </button>
                       <button
                         className="cursor-pointer rounded-full border border-sky-400/40 bg-sky-500/15 px-4 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
-                        disabled={busyAction === 'pr'}
+                        disabled={isBusy('pr')}
                         onClick={() => void handleDeliverPr()}
                         type="button"
                       >
-                        {busyAction === 'pr' ? 'Opening PR...' : 'Create GitHub PR'}
+                        {isBusy('pr') ? 'Opening PR...' : 'Create GitHub PR'}
+                      </button>
+                      <button
+                        className="cursor-pointer rounded-full border border-violet-400/40 bg-violet-500/15 px-4 py-1.5 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-50"
+                        disabled={isBusy('pr_sync')}
+                        onClick={() => void handleSyncPrFeedback()}
+                        title="Pull GitHub PR review comments and failing CI checks via gh CLI"
+                        type="button"
+                      >
+                        {isBusy('pr_sync') ? 'Syncing PR...' : 'Sync PR Review & CI'}
                       </button>
                     </div>
                   </div>
@@ -1301,11 +1533,11 @@ export function FactoryHudPage({
                         ) : (
                           <button
                             className="cursor-pointer rounded-full bg-amber-500 px-4 py-1.5 text-xs font-semibold text-black hover:bg-amber-400 disabled:opacity-50"
-                            disabled={busyAction === 'preview'}
+                            disabled={isBusy('preview')}
                             onClick={() => void handleStartPreview()}
                             type="button"
                           >
-                            {busyAction === 'preview' ? 'Starting...' : 'Boot Preview'}
+                            {isBusy('preview') ? 'Starting...' : 'Boot Preview'}
                           </button>
                         )}
                       </div>
@@ -1365,7 +1597,7 @@ export function FactoryHudPage({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleSendDirective();
                 }}
-                placeholder="Steer factory: add a feature, 'budget $25', 'merge', 'pause'..."
+                placeholder="Steer factory: add a feature, 'steer <change>', 'budget $25', 'merge', 'pause'..."
                 value={directiveText}
               />
               <button
@@ -1427,8 +1659,12 @@ export function FactoryHudPage({
                       <button
                         className="cursor-pointer rounded-full bg-amber-500 px-3 py-1 text-[11px] font-semibold text-black transition hover:bg-amber-400"
                         onClick={async () => {
-                          await approveTask(item.pipelineId, item.taskId!);
-                          await refreshAttention();
+                          try {
+                            await approveTask(item.pipelineId, item.taskId!);
+                            await refreshAttention();
+                          } catch (err) {
+                            flashToast(err instanceof Error ? err.message : 'Approval failed');
+                          }
                         }}
                         type="button"
                       >
@@ -1470,12 +1706,21 @@ export function FactoryHudPage({
             agents={agents}
             enabledAgentIds={pipeline.enabledAgents}
             onBatchCreate={async (tasks) => {
-              await batchAddTasks(pipeline.id, tasks);
-              setShowAddTask(false);
+              try {
+                await batchAddTasks(pipeline.id, tasks);
+                setShowAddTask(false);
+              } catch (err) {
+                flashToast(err instanceof Error ? err.message : 'Failed to create tasks');
+              }
             }}
             onClose={() => setShowAddTask(false)}
             onRunPipeline={async () => {
-              await runPipeline(pipeline.id);
+              try {
+                const blocked = await runPipeline(pipeline.id);
+                if (blocked) flashToast(blocked);
+              } catch (err) {
+                flashToast(err instanceof Error ? err.message : 'Failed to start factory');
+              }
             }}
             onSingleCreate={handleAddTask}
             pipelineId={pipeline.id}
@@ -1492,13 +1737,21 @@ export function FactoryHudPage({
             onAbort={abortTask}
             onApprove={(tid) => approveTask(pipeline.id, tid)}
             onArchive={async (tid) => {
-              await archiveTask(tid);
-              setSelectedTaskId(null);
+              try {
+                await archiveTask(tid);
+                setSelectedTaskId(null);
+              } catch (err) {
+                flashToast(err instanceof Error ? err.message : 'Failed to archive task');
+              }
             }}
             onClose={() => setSelectedTaskId(null)}
             onDelete={async (tid) => {
-              await deleteTask(tid);
-              setSelectedTaskId(null);
+              try {
+                await deleteTask(tid);
+                setSelectedTaskId(null);
+              } catch (err) {
+                flashToast(err instanceof Error ? err.message : 'Failed to delete task');
+              }
             }}
             onDismissActionMessage={clearActionError}
             onOpenTask={(tid) => setSelectedTaskId(tid)}
@@ -1508,8 +1761,12 @@ export function FactoryHudPage({
             onSkip={(tid) => moveTask(pipeline.id, tid, 'skipped')}
             onStart={startTask}
             onUpdate={async (update) => {
-              await api.updateTask(selectedTask.id, update);
-              await refresh();
+              try {
+                await api.updateTask(selectedTask.id, update);
+                await refresh();
+              } catch (err) {
+                flashToast(err instanceof Error ? err.message : 'Failed to update task');
+              }
             }}
             pipelineId={pipeline.id}
             task={selectedTask}

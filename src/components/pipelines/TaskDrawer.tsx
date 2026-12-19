@@ -15,6 +15,7 @@ import { ModelSelector } from '@/components/atoms/ModelSelector';
 import { QuestionBanner } from './QuestionBanner';
 import { TaskVerificationPanel } from '@/components/factory/TaskVerificationPanel';
 import { TaskCheckpointsPanel } from '@/components/factory/TaskCheckpointsPanel';
+import { TaskLiveSteerPanel } from '@/components/factory/TaskLiveSteerPanel';
 import {
   CardEdgeRail,
   StreamKineticGlyph,
@@ -3090,6 +3091,26 @@ export function TaskDrawer({
           value={followUp}
         />
         <div className="flex w-[124px] shrink-0 flex-col gap-2">
+          {isRunning && (
+            <Button
+              className="h-8 w-full px-3 text-caption"
+              disabled={!followUp.trim()}
+              onClick={async () => {
+                if (!followUp.trim()) return;
+                try {
+                  await api.steerTaskMidRun(task.id, followUp.trim());
+                  setFollowUp('');
+                  await onRefresh?.();
+                } catch (err) {
+                  setUpdateError(toErrorMessage(err));
+                }
+              }}
+              size="sm"
+              variant="primary"
+            >
+              Steer Now
+            </Button>
+          )}
           {isRunning && onAbort && (
             <Button
               className="h-8 w-full px-3 text-caption"
@@ -3276,7 +3297,8 @@ export function TaskDrawer({
               />
               {flowPanel}
             </div>
-            <div className="lg:col-span-7">
+            <div className="space-y-4 lg:col-span-7">
+              <TaskLiveSteerPanel onSteered={onRefresh} task={task} />
               {gitPanel}
             </div>
           </div>

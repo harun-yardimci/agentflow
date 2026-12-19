@@ -501,7 +501,7 @@ export interface MergeTrainResult {
 }
 
 export interface DirectiveResult {
-  action: 'paused' | 'resumed' | 'budget_updated' | 'merge_train' | 'task_injected';
+  action: 'paused' | 'resumed' | 'budget_updated' | 'merge_train' | 'task_steered' | 'task_injected';
   summary: string;
   taskId?: string;
   details?: Record<string, unknown>;
@@ -583,12 +583,29 @@ export interface GateArtifact {
 export interface SandboxStatus {
   available: boolean;
   enabled: boolean;
+  agentSandboxEnabled?: boolean;
   image: string;
+  agentImage?: string;
+  agentImageReady?: boolean;
+  dockerfilePresent?: boolean;
   networkMode: string;
   memoryLimit: string;
   cpuLimit: string;
   dockerVersion: string | null;
   reason?: string;
+}
+
+export interface SandboxBuildResult {
+  ok: boolean;
+  image: string;
+  durationMs: number;
+  output: string;
+}
+
+export interface PlaywrightStatus {
+  installed: boolean;
+  installCommand: string;
+  note: string;
 }
 
 export interface WebhookDelivery {
@@ -601,4 +618,189 @@ export interface WebhookDelivery {
   status: string;
   summary: string;
   createdAt: string;
+}
+
+export interface DurableQueueStatus {
+  leaseOwner: string;
+  autoResumeEnabled: boolean;
+  counts: {
+    pending: number;
+    leased: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+  };
+  staleLeaseCount: number;
+}
+
+export interface ModelPerformanceStat {
+  model: string;
+  provider: string;
+  totalRuns: number;
+  passFirstTry: number;
+  passAfterHeal: number;
+  failures: number;
+  rateLimits: number;
+  authErrors: number;
+  passAt1Rate: number;
+  overallPassRate: number;
+  avgDurationMs: number;
+  avgCostUsd: number;
+  inCooldown: boolean;
+}
+
+export interface EvalCaseResult {
+  id: string;
+  category: string;
+  name: string;
+  passed: boolean;
+  durationMs: number;
+  detail: string;
+}
+
+export interface EvalRunRecord {
+  id: string;
+  suiteName: string;
+  status: string;
+  totalCases: number;
+  passedCases: number;
+  passAt1: number;
+  avgDurationMs: number;
+  totalCostUsd: number;
+  cases: EvalCaseResult[];
+  createdAt: string;
+}
+
+export interface BlueprintEvalStat {
+  blueprintId: string;
+  factoryCount: number;
+  completedFactories: number;
+  totalTasks: number;
+  completedTasks: number;
+  avgCostUsd: number;
+  totalHealLoops: number;
+}
+
+export interface FactoryEvalScorecard {
+  windowDays: number;
+  summary: {
+    totalTrackedRuns: number;
+    globalPassAt1: number;
+    overallPassRate: number;
+    selfHealRecoveryRate: number;
+    totalFailovers: number;
+    totalScopeViolations: number;
+    totalReplans: number;
+  };
+  models: ModelPerformanceStat[];
+  blueprints?: BlueprintEvalStat[];
+  recentEvalRuns: EvalRunRecord[];
+}
+
+export interface ReplanHistoryEntry {
+  id: string;
+  pipelineId: string;
+  stageIndex: number;
+  source: 'ai_architect' | 'heuristic';
+  summary: string;
+  mutations: {
+    updatedTaskIds: string[];
+    addedTaskIds: string[];
+    cancelledTaskIds: string[];
+    serializedEdges: number;
+  };
+  createdAt: string;
+}
+
+export interface RepoMapSummary {
+  workingDir: string;
+  gitHead: string | null;
+  astMode?: 'typescript' | 'regex';
+  fileCount: number;
+  symbolCount: number;
+  routeCount: number;
+  importEdgeCount?: number;
+  markdown: string;
+  generatedAt: string;
+  writtenPath: string | null;
+}
+
+export interface DynamicReplanResult {
+  pipelineId: string;
+  stageIndex: number;
+  skipped: boolean;
+  skipReason?: string;
+  source: 'ai_architect' | 'heuristic';
+  summary: string;
+  updatedTaskIds: string[];
+  addedTaskIds: string[];
+  cancelledTaskIds: string[];
+  serializedEdges: number;
+}
+
+export interface PrFeedbackSyncResult {
+  pipelineId: string;
+  prNumber: number | null;
+  prUrl: string | null;
+  failingChecks: string[];
+  reviewCommentsCount: number;
+  fixerTaskId: string | null;
+  summary: string;
+}
+
+export interface TaskLiveDiff {
+  taskId: string;
+  workingDir: string;
+  branch: string | null;
+  changedFilesCount: number;
+  changedFiles: string[];
+  diffStat: string;
+  diff: string;
+  truncated: boolean;
+  capturedAt: string;
+}
+
+export interface SteerTaskResult {
+  taskId: string;
+  wasRunning: boolean;
+  status: string;
+  summary: string;
+}
+
+export interface GitHubDeliveryStatus {
+  pipelineId: string;
+  ghInstalled: boolean;
+  ghAuthenticated: boolean;
+  hasOriginRemote: boolean;
+  originUrl: string | null;
+  ciWorkflowExists: boolean;
+  defaultBranch: string;
+}
+
+export interface ProvisionGitHubRepoResult {
+  pipelineId: string;
+  repoName: string;
+  repoUrl: string | null;
+  visibility: 'private' | 'public';
+  ciCreated: boolean;
+  pushed: boolean;
+  summary: string;
+}
+
+export interface LiveBenchmarkScenario {
+  id: string;
+  name: string;
+  category: 'feature' | 'data_structure' | 'bugfix';
+  description: string;
+  estimatedDurationSec: number;
+}
+
+export interface RemoteAuthStatus {
+  authRequired: boolean;
+  authenticated: boolean;
+  remoteAuthEnabled: boolean;
+  envTokenActive: boolean;
+  hasStoredToken: boolean;
+  bindHost: string;
+  allowedOrigins: string[];
 }
