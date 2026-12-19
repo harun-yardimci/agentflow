@@ -27,6 +27,7 @@ export interface PoolStatus {
 class WorkerPool {
   private running = new Map<string, RunningJob>();
   private queue: TaskJob[] = [];
+  private pendingRequeue = new Map<string, TaskJob>();
   private maxConcurrent: number = 5;
 
   constructor() {
@@ -52,6 +53,18 @@ class WorkerPool {
     }
     this.queue.push(job);
     this.processNext();
+  }
+
+  /**
+   * Schedule a task to re-run immediately after its current in-flight execution finishes.
+   * Used by self-healing and auto-retry inside runTask() while this.running still holds taskId.
+   */
+  requeue(job: TaskJob): void {
+    if (this.running.has(job.taskId)) {
+      this.pendingRequeue.set(job.taskId, job);
+      return;
+    }
+    this.enqueue(job);
   }
 
   /** Try to start next queued job if capacity available */
@@ -117,6 +130,13 @@ class WorkerPool {
       })
       .finally(() => {
         this.running.delete(job.taskId);
+        const deferred = this.pendingRequeue.get(job.taskId);
+        if (deferred) {
+          this.pendingRequeue.delete(job.taskId);
+          if (!this.queue.some((q) => q.taskId === deferred.taskId)) {
+            this.queue.push(deferred);
+          }
+        }
         // Process next in queue
         this.processNext();
       });
@@ -132,6 +152,7 @@ class WorkerPool {
 
   /** Abort a specific task */
   abort(taskId: string): boolean {
+    const hadDeferred = this.pendingRequeue.delete(taskId);
     const job = this.running.get(taskId);
     if (job?.abortFn) {
       job.abortFn();
@@ -147,12 +168,19 @@ class WorkerPool {
       return true;
     }
 
-    return false;
+    return hadDeferred;
   }
 
   /** Abort all tasks in a pipeline */
   abortPipeline(pipelineId: string): number {
     let aborted = 0;
+
+    for (const [taskId, deferred] of this.pendingRequeue.entries()) {
+      if (deferred.pipelineId === pipelineId) {
+        this.pendingRequeue.delete(taskId);
+        aborted++;
+      }
+    }
 
     // Abort running tasks
     for (const [taskId, job] of this.running.entries()) {
@@ -173,12 +201,17 @@ class WorkerPool {
 
   /** Check if a task is running or queued */
   isActive(taskId: string): boolean {
-    return this.running.has(taskId) || this.queue.some((q) => q.taskId === taskId);
+    return (
+      this.running.has(taskId)
+      || this.pendingRequeue.has(taskId)
+      || this.queue.some((q) => q.taskId === taskId)
+    );
   }
 
   /** Abort all running tasks and clear queue — used during shutdown */
   abortAll(): number {
-    let aborted = 0;
+    let aborted = this.pendingRequeue.size;
+    this.pendingRequeue.clear();
 
     for (const [taskId, job] of this.running.entries()) {
       job.abortFn?.();

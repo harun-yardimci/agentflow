@@ -1,8 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { getDb } from '../server/db/connection.js';
-import { createTables } from '../server/db/schema.js';
-import { seedDatabase } from '../server/db/seed.js';
 import * as pipelineService from '../server/services/pipeline-service.js';
 import * as taskService from '../server/services/task-service.js';
 import * as contextService from '../server/services/context-service.js';
@@ -11,11 +9,16 @@ import { triggerRoutine } from '../server/engine/routine-scheduler.js';
 import { buildAllowResponse, buildDenyResponse } from '../server/executor/control-protocol.js';
 import { pausePipeline, retryTask, abortTask, resumeTask } from '../server/engine/pipeline-runner.js';
 import { resolveApiPortForDev } from '../server/config/ports.js';
-
-// Initialize database
-const db = getDb();
-createTables(db);
-seedDatabase(db);
+import { getLatestContract } from '../server/services/spec-planner-service.js';
+import {
+  handleDirectorDirective,
+  listBlackboard,
+  upsertBlackboardEntry,
+} from '../server/engine/director-service.js';
+import { listTaskGateRuns } from '../server/engine/verification-runner.js';
+import { createPlaybook, listPlaybooks } from '../server/services/playbook-service.js';
+import { forkTaskFromCheckpoint, listTaskCheckpoints } from '../server/services/checkpoint-service.js';
+import { getDockerSandboxStatus } from '../server/executor/docker-sandbox.js';
 
 // Resolve API port: env override > persisted app port + 1 in dev.
 function resolveApiPort(): number {
@@ -29,7 +32,7 @@ const API_BASE = `http://127.0.0.1:${resolveApiPort()}/api`;
 export function createMcpServer(): McpServer {
   const server = new McpServer({
     name: 'agentflow',
-    version: '1.1.2',
+    version: '2.0.0',
   });
 
   // ─── Pipeline Tools ───
@@ -224,6 +227,7 @@ export function createMcpServer(): McpServer {
     {},
     async () => {
       try {
+        const db = getDb();
         const agents = db.prepare('SELECT * FROM agents ORDER BY name').all();
         return { content: [{ type: 'text', text: JSON.stringify(agents, null, 2) }] };
       } catch (err) {
@@ -244,6 +248,7 @@ export function createMcpServer(): McpServer {
     },
     async ({ id, ...update }) => {
       try {
+        const db = getDb();
         const fields: string[] = [];
         const values: unknown[] = [];
         if (update.name !== undefined) { fields.push('name = ?'); values.push(update.name); }
@@ -289,6 +294,7 @@ export function createMcpServer(): McpServer {
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       } catch (err) {
         // Fallback to direct DB if backend is not running
+        const db = getDb();
         const tasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ?').all(pipelineId) as { id: string; name: string; status: string; approval: string }[];
         const allDeps = db.prepare(
           `SELECT * FROM task_deps WHERE task_id IN (${tasks.map(() => '?').join(',') || "'_'"})`
@@ -343,6 +349,7 @@ export function createMcpServer(): McpServer {
     { pipelineId: z.string().describe('Pipeline ID') },
     async ({ pipelineId }) => {
       try {
+        const db = getDb();
         const logs = db.prepare('SELECT * FROM logs WHERE pipeline_id = ? ORDER BY id').all(pipelineId);
         return { content: [{ type: 'text', text: JSON.stringify(logs, null, 2) }] };
       } catch (err) {
@@ -707,6 +714,202 @@ export function createMcpServer(): McpServer {
         return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
       }
     }
+  );
+
+  // ─── AgentFlow 2.0 Autonomous Factory & Blackboard Tools ───
+
+  server.tool(
+    'get_frozen_spec',
+    'Get the latest (frozen or draft) SPEC contract and acceptance criteria for a pipeline',
+    { pipelineId: z.string().describe('Pipeline ID') },
+    async ({ pipelineId }) => {
+      try {
+        const contract = getLatestContract(pipelineId);
+        return { content: [{ type: 'text', text: JSON.stringify(contract, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'read_blackboard',
+    'Read shared factory blackboard entries (contracts, decisions, artifacts, directives)',
+    {
+      pipelineId: z.string().describe('Pipeline ID'),
+      category: z.string().optional().describe('Optional category filter'),
+    },
+    async ({ pipelineId, category }) => {
+      try {
+        const entries = listBlackboard(pipelineId, category);
+        return { content: [{ type: 'text', text: JSON.stringify(entries, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'post_blackboard',
+    'Post or update a structured entry on the shared factory blackboard for parallel agents',
+    {
+      pipelineId: z.string().describe('Pipeline ID'),
+      key: z.string().describe('Unique entry key within category'),
+      value: z.string().describe('Structured markdown or JSON value'),
+      category: z.string().default('note').describe('Category: contract, decision, artifact, directive, note'),
+      taskId: z.string().optional(),
+      agentId: z.string().optional(),
+    },
+    async ({ pipelineId, key, value, category, taskId, agentId }) => {
+      try {
+        const entry = upsertBlackboardEntry({ pipelineId, key, value, category, taskId, agentId });
+        return { content: [{ type: 'text', text: JSON.stringify(entry, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'list_gate_runs',
+    'Inspect deterministic verification gate execution history for a task',
+    { taskId: z.string().describe('Task ID') },
+    async ({ taskId }) => {
+      try {
+        const runs = listTaskGateRuns(taskId);
+        return { content: [{ type: 'text', text: JSON.stringify(runs, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'send_director_directive',
+    'Send a mid-flight directive to the pipeline Director (pause, resume, budget, merge, or inject a new aligned task)',
+    {
+      pipelineId: z.string().describe('Pipeline ID'),
+      directive: z.string().describe('Natural language directive'),
+      autoStart: z.boolean().default(true),
+    },
+    async ({ pipelineId, directive, autoStart }) => {
+      try {
+        // Proxy to running HTTP backend so workerPool, SSE clients, and active tasks stay in sync
+        const res = await fetch(`${API_BASE}/factory/${encodeURIComponent(pipelineId)}/directive`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ directive, autoStart }),
+        });
+        if (res.ok) {
+          const proxied = await res.json();
+          return { content: [{ type: 'text', text: JSON.stringify(proxied, null, 2) }] };
+        }
+        const errBody = await res.json().catch(() => ({ error: res.statusText })) as { error?: string };
+        return {
+          content: [{ type: 'text', text: `Error: ${errBody.error ?? `HTTP ${res.status}`}` }],
+          isError: true,
+        };
+      } catch {
+        // Fallback to direct DB handling only if backend HTTP server is not running
+        const trimmedLower = directive.trim().toLowerCase();
+        if (/^(pause|stop|halt|duraklat|durdur|resume|start|run|continue|devam(?:\s+et)?|baslat|başlat)\b/.test(trimmedLower)) {
+          return {
+            content: [{
+              type: 'text',
+              text: 'Error: AgentFlow backend server is offline — start the AgentFlow server to execute live pause/resume directives.',
+            }],
+            isError: true,
+          };
+        }
+        try {
+          const result = handleDirectorDirective(pipelineId, directive, { autoStart: false });
+          return { content: [{ type: 'text', text: JSON.stringify({ ...result, offlineFallback: true }, null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+        }
+      }
+    },
+  );
+
+  // ─── AgentFlow 2.2 Playbooks, Checkpoints & Sandbox Tools ───
+
+  server.tool(
+    'list_playbooks',
+    'List cross-project episodic memory playbooks injected into matching autonomous tasks',
+    { category: z.string().optional().describe('Optional category filter: lesson, style, fix, architecture, security') },
+    async ({ category }) => {
+      try {
+        const items = listPlaybooks({ category });
+        return { content: [{ type: 'text', text: JSON.stringify(items, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'record_playbook',
+    'Record a reusable cross-project engineering lesson into AgentFlow Playbook Memory',
+    {
+      title: z.string().describe('Short rule title'),
+      category: z.enum(['lesson', 'style', 'fix', 'architecture', 'security']).default('lesson'),
+      triggerPattern: z.string().default('*').describe('Comma-separated trigger keywords or * for global'),
+      guidance: z.string().describe('Actionable instruction for future agents'),
+    },
+    async ({ title, category, triggerPattern, guidance }) => {
+      try {
+        const entry = createPlaybook({ title, category, triggerPattern, guidance });
+        return { content: [{ type: 'text', text: JSON.stringify(entry, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'list_task_checkpoints',
+    'List immutable git Time-Travel Checkpoints captured for a task',
+    { taskId: z.string().describe('Task ID') },
+    async ({ taskId }) => {
+      try {
+        const items = listTaskCheckpoints(taskId);
+        return { content: [{ type: 'text', text: JSON.stringify(items, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'fork_task_checkpoint',
+    'Fork a new isolated git branch and task from a recorded Time-Travel Checkpoint with a new directive',
+    {
+      taskId: z.string().describe('Original task ID'),
+      checkpointId: z.string().describe('Checkpoint ID to fork from'),
+      directive: z.string().describe('New steering instruction for the forked branch'),
+    },
+    async ({ taskId, checkpointId, directive }) => {
+      try {
+        const res = forkTaskFromCheckpoint({ taskId, checkpointId, directive });
+        return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'get_sandbox_status',
+    'Inspect Ephemeral Docker Sandbox daemon availability and container limits',
+    {},
+    async () => {
+      try {
+        const status = await getDockerSandboxStatus();
+        return { content: [{ type: 'text', text: JSON.stringify(status, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
   );
 
   return server;

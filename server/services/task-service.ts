@@ -5,6 +5,8 @@ import { logTimestamp } from '../lib/log-timestamp.js';
 import { deleteByTarget as deleteAttachmentsByTarget, getAttachmentsByTarget } from './attachment-service.js';
 import { evaluateCondition, parseCondition, type DependencyCondition } from './condition-evaluator.js';
 import { cleanupTaskWorktreeNow } from '../engine/worktree-cleanup-service.js';
+import { cleanupTaskCheckpointRefs } from './checkpoint-service.js';
+import { cleanupTaskGateArtifacts } from '../engine/browser-qa-runner.js';
 
 interface TaskRow {
   id: string;
@@ -40,6 +42,11 @@ interface TaskRow {
   branch?: string | null;
   archived_at?: string | null;
   auto_retry?: number;
+  verification_status?: string | null;
+  heal_count?: number | null;
+  max_heal_loops?: number | null;
+  owned_paths_json?: string | null;
+  escalated_from_model?: string | null;
 }
 
 interface SourceTaskMeta {
@@ -188,6 +195,16 @@ function formatTask(
     if (d.condition) conditionsMap[d.depId] = d.condition;
   }
 
+  let ownedPaths: string[] = [];
+  if (row.owned_paths_json) {
+    try {
+      const parsed = JSON.parse(row.owned_paths_json);
+      if (Array.isArray(parsed)) {
+        ownedPaths = parsed.filter((p): p is string => typeof p === 'string');
+      }
+    } catch { /* ignore */ }
+  }
+
   return {
     id: row.id,
     name: row.name,
@@ -227,6 +244,11 @@ function formatTask(
     branch: row.branch ?? null,
     archivedAt: row.archived_at ?? null,
     autoRetry: (row.auto_retry ?? 0) === 1,
+    verificationStatus: row.verification_status ?? 'none',
+    healCount: row.heal_count ?? 0,
+    maxHealLoops: row.max_heal_loops ?? 3,
+    ownedPaths,
+    escalatedFromModel: row.escalated_from_model ?? null,
   };
 }
 
@@ -811,7 +833,10 @@ export function deleteTask(taskId: string) {
     worktreePath: existing.worktree_path,
   });
 
-  // Clean up attachment files before CASCADE deletes the DB rows
+  // Clean up pinned checkpoint refs, gate screenshot artifacts, and attachments before CASCADE deletes rows
+  const gitFallback = existing.working_dir?.trim() || existing.pipeline_working_dir?.trim() || null;
+  cleanupTaskCheckpointRefs(taskId, gitFallback);
+  cleanupTaskGateArtifacts(taskId);
   deleteAttachmentsByTarget('task', taskId);
 
   db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);

@@ -191,6 +191,7 @@ export async function executeHook(
       timeout: timeoutMs,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    proc.stdin?.end();
 
     let stdout = '';
     let stderr = '';

@@ -3,6 +3,9 @@ import { AppError } from '../middleware/error-handler.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { deleteByPipeline as deleteAttachmentsByPipeline } from './attachment-service.js';
 import { cleanupTaskWorktreeNow } from '../engine/worktree-cleanup-service.js';
+import { stopPreviewServer } from '../engine/preview-manager.js';
+import { cleanupPipelineCheckpointRefs } from './checkpoint-service.js';
+import { cleanupPipelineGateArtifacts } from '../engine/browser-qa-runner.js';
 
 interface PipelineRow {
   id: string;
@@ -15,6 +18,12 @@ interface PipelineRow {
   enabled_agents: string;
   working_dir: string;
   git_branch: string | null;
+  autonomy_mode?: string;
+  budget_cap_usd?: number | null;
+  blueprint_id?: string | null;
+  integration_branch?: string | null;
+  preview_url?: string | null;
+  preview_port?: number | null;
 }
 
 interface StageRow {
@@ -56,6 +65,11 @@ interface TaskRow {
   use_worktree?: number;
   branch?: string | null;
   archived_at?: string | null;
+  verification_status?: string;
+  heal_count?: number;
+  max_heal_loops?: number;
+  owned_paths_json?: string;
+  escalated_from_model?: string | null;
 }
 
 interface SourceTaskMeta {
@@ -168,6 +182,12 @@ function formatPipeline(row: PipelineRow, tasks: TaskRow[], deps: { task_id: str
     enabledAgents: JSON.parse(row.enabled_agents || '[]') as string[],
     workingDir: row.working_dir,
     gitBranch: row.git_branch ?? null,
+    autonomyMode: (row.autonomy_mode ?? 'supervised') as 'autopilot' | 'gates_only' | 'supervised',
+    budgetCapUsd: row.budget_cap_usd ?? null,
+    blueprintId: row.blueprint_id ?? null,
+    integrationBranch: row.integration_branch ?? null,
+    previewUrl: row.preview_url ?? null,
+    previewPort: row.preview_port ?? null,
     totalTokensUsed,
     totalCostUsd,
     tokensByModel,
@@ -218,6 +238,18 @@ function formatPipeline(row: PipelineRow, tasks: TaskRow[], deps: { task_id: str
       useWorktree: t.use_worktree !== 0,
       branch: t.branch ?? null,
       archivedAt: t.archived_at ?? null,
+      verificationStatus: t.verification_status ?? 'none',
+      healCount: t.heal_count ?? 0,
+      maxHealLoops: t.max_heal_loops ?? 3,
+      ownedPaths: (() => {
+        try {
+          const parsed = JSON.parse(t.owned_paths_json || '[]') as unknown;
+          return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === 'string') : [];
+        } catch {
+          return [];
+        }
+      })(),
+      escalatedFromModel: t.escalated_from_model ?? null,
     })),
     logs: logs.map((l) => ({
       id: l.id,
@@ -287,6 +319,9 @@ export function createPipeline(data: {
   enabledAgents?: string[];
   workingDir: string;
   gitBranch?: string | null;
+  autonomyMode?: 'autopilot' | 'gates_only' | 'supervised';
+  budgetCapUsd?: number | null;
+  blueprintId?: string | null;
   stages?: { name: string; sortOrder: number; color?: string; maxParallel?: number }[];
   tasks?: { name: string; agentId: string; model: string; approval: string; stage: number; dependsOn: string[]; input: string }[];
 }) {
@@ -295,7 +330,9 @@ export function createPipeline(data: {
   const id = `p_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const created = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
-  const insertPipeline = db.prepare('INSERT INTO pipelines (id, name, status, created, description, rules, enabled_agents, working_dir, git_branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const insertPipeline = db.prepare(
+    'INSERT INTO pipelines (id, name, status, created, description, rules, enabled_agents, working_dir, git_branch, autonomy_mode, budget_cap_usd, blueprint_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
   const insertTask = db.prepare(
     'INSERT INTO tasks (id, pipeline_id, name, agent_id, model, approval, status, stage, input, sort_order, timeout_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
@@ -310,6 +347,9 @@ export function createPipeline(data: {
       JSON.stringify(data.enabledAgents ?? []),
       workingDir,
       data.gitBranch?.trim() || null,
+      data.autonomyMode ?? 'supervised',
+      data.budgetCapUsd ?? null,
+      data.blueprintId ?? null,
     );
     insertLog.run(id, logTimestamp(), 'info', 'Pipeline initialized');
 
@@ -389,7 +429,19 @@ export function createPipeline(data: {
   return getPipeline(id);
 }
 
-export function updatePipeline(id: string, data: { name?: string; status?: string; description?: string; rules?: string; enabledAgents?: string[]; workingDir?: string; gitBranch?: string | null }) {
+export function updatePipeline(id: string, data: {
+  name?: string;
+  status?: string;
+  description?: string;
+  rules?: string;
+  enabledAgents?: string[];
+  workingDir?: string;
+  gitBranch?: string | null;
+  autonomyMode?: 'autopilot' | 'gates_only' | 'supervised';
+  budgetCapUsd?: number | null;
+  blueprintId?: string | null;
+  integrationBranch?: string | null;
+}) {
   const db = getDb();
   const existing = db.prepare('SELECT id FROM pipelines WHERE id = ?').get(id);
   if (!existing) throw new AppError(404, 'Pipeline not found');
@@ -416,6 +468,18 @@ export function updatePipeline(id: string, data: { name?: string; status?: strin
   if (data.gitBranch !== undefined) {
     db.prepare('UPDATE pipelines SET git_branch = ? WHERE id = ?')
       .run(data.gitBranch?.trim() || null, id);
+  }
+  if (data.autonomyMode !== undefined) {
+    db.prepare('UPDATE pipelines SET autonomy_mode = ? WHERE id = ?').run(data.autonomyMode, id);
+  }
+  if (data.budgetCapUsd !== undefined) {
+    db.prepare('UPDATE pipelines SET budget_cap_usd = ? WHERE id = ?').run(data.budgetCapUsd, id);
+  }
+  if (data.blueprintId !== undefined) {
+    db.prepare('UPDATE pipelines SET blueprint_id = ? WHERE id = ?').run(data.blueprintId, id);
+  }
+  if (data.integrationBranch !== undefined) {
+    db.prepare('UPDATE pipelines SET integration_branch = ? WHERE id = ?').run(data.integrationBranch, id);
   }
 
   return getPipeline(id);
@@ -456,7 +520,12 @@ export function deletePipeline(id: string) {
     });
   }
 
-  // Clean up attachment files before CASCADE deletes the DB rows
+  // Stop any running preview server before deleting the pipeline
+  stopPreviewServer(id);
+
+  // Clean up pinned checkpoint refs, gate screenshot artifacts, and attachments before CASCADE deletes rows
+  cleanupPipelineCheckpointRefs(id, existing.working_dir);
+  cleanupPipelineGateArtifacts(id);
   deleteAttachmentsByPipeline(id);
 
   db.prepare('DELETE FROM pipelines WHERE id = ?').run(id);
@@ -465,6 +534,16 @@ export function deletePipeline(id: string) {
 
 export function recalcPipelineStatus(pipelineId: string) {
   const db = getDb();
+  const current = db.prepare('SELECT status, budget_cap_usd FROM pipelines WHERE id = ?')
+    .get(pipelineId) as { status: string; budget_cap_usd: number | null } | undefined;
+  if (current?.status === 'paused' && current.budget_cap_usd && current.budget_cap_usd > 0) {
+    const spend = db.prepare(
+      'SELECT COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS total FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL',
+    ).get(pipelineId) as { total: number } | undefined;
+    if ((spend?.total ?? 0) >= current.budget_cap_usd) {
+      return;
+    }
+  }
   const tasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL').all(pipelineId) as TaskRow[];
   const newStatus = computePipelineStatus(tasks);
   db.prepare('UPDATE pipelines SET status = ? WHERE id = ?').run(newStatus, pipelineId);

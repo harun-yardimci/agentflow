@@ -3,6 +3,7 @@ import { existsSync } from 'fs';
 import { getDb } from '../db/connection.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { createExecutor, type ExecutorResult } from '../executor/index.js';
+import { CLI_TEMPLATES } from '../executor/cli-templates.js';
 import { getProviderKey } from '../lib/provider-utils.js';
 import { checkOutput } from '../safety/index.js';
 import {
@@ -41,6 +42,15 @@ import {
   upsertConversationMessage,
 } from '../services/task-cycle-service.js';
 import { setMemory } from '../services/memory-service.js';
+import {
+  distillPlaybookFromHeal,
+  findRelevantPlaybooks,
+  formatPlaybooksForPrompt,
+} from '../services/playbook-service.js';
+import { captureTaskCheckpoint } from '../services/checkpoint-service.js';
+import { evaluateTaskPolicy } from '../safety/policy-engine.js';
+import { selectAdaptiveModel } from './model-router.js';
+import { upsertBlackboardEntry } from './director-service.js';
 import { runPreTaskHook, runPostTaskHook } from './task-hooks.js';
 import { parseCliOutput } from '../executor/output-parser.js';
 import { detectRateLimit, type RateLimitInfo } from './rate-limit-detector.js';
@@ -62,6 +72,9 @@ import {
   ingestStderrConversationChunk,
   ingestStdoutConversationChunk,
 } from './incremental-conversation.js';
+import { runVerificationGatesForTask } from './verification-runner.js';
+import { evaluateSelfHeal } from './self-healer.js';
+import { enforcePipelineBudget } from './budget-guard.js';
 
 /** Polling interval (ms) for checking DB for user responses to control requests */
 const CONTROL_POLL_INTERVAL_MS = 500;
@@ -97,6 +110,11 @@ interface TaskRow {
   source_task_id: string | null;
   conflict_base_sha: string | null;
   conflict_branch_sha: string | null;
+  verification_status?: string;
+  heal_count?: number;
+  max_heal_loops?: number;
+  owned_paths_json?: string;
+  escalated_from_model?: string | null;
 }
 
 interface AgentRow {
@@ -193,6 +211,109 @@ function assembleInput(
   if (pipeline?.rules?.trim()) {
     parts.push(`## Rules & Constraints\n${pipeline.rules.trim()}`);
   }
+
+  // 2b. AgentFlow 2.0: Frozen Spec & Contracts + File Ownership + Shared Blackboard
+  try {
+    const frozenContract = db.prepare(
+      "SELECT version, spec_markdown, acceptance_json FROM pipeline_contracts WHERE pipeline_id = ? AND status = 'frozen' ORDER BY version DESC LIMIT 1",
+    ).get(task.pipeline_id) as { version: number; spec_markdown: string; acceptance_json: string } | undefined;
+
+    if (frozenContract?.spec_markdown?.trim()) {
+      const contractSection = buildPromptContextSection(
+        task,
+        `Frozen Specification (v${frozenContract.version})`,
+        [{
+          allowCompaction: options?.allowContextCompaction,
+          content: frozenContract.spec_markdown.trim(),
+          maxLines: 36,
+          maxTokens: 700,
+          sourceKey: `contract_v${frozenContract.version}`,
+          sourceType: 'project_context',
+          title: `SPEC v${frozenContract.version}`,
+        }],
+        options?.cycleId,
+      );
+      if (contractSection) {
+        parts.push(contractSection);
+      }
+    }
+  } catch { /* table may not exist in minimal unit-test fixtures */ }
+
+  if (task.owned_paths_json && task.owned_paths_json !== '[]') {
+    try {
+      const owned = JSON.parse(task.owned_paths_json) as unknown;
+      if (Array.isArray(owned) && owned.length > 0) {
+        const cleanPaths = owned.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+        if (cleanPaths.length > 0) {
+          // Also check parallel peer tasks in the same stage to warn against file collisions
+          const peerRows = db.prepare(
+            "SELECT name, owned_paths_json FROM tasks WHERE pipeline_id = ? AND stage = ? AND id != ? AND status IN ('queued', 'running')",
+          ).all(task.pipeline_id, task.stage, task.id) as { name: string; owned_paths_json?: string }[];
+          const peerBlocks: string[] = [];
+          for (const peer of peerRows) {
+            if (!peer.owned_paths_json || peer.owned_paths_json === '[]') continue;
+            try {
+              const pOwned = JSON.parse(peer.owned_paths_json) as unknown;
+              if (Array.isArray(pOwned) && pOwned.length > 0) {
+                const pPaths = pOwned.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+                if (pPaths.length > 0) {
+                  peerBlocks.push(`- Parallel peer "${peer.name}": ${pPaths.map((p) => `\`${p}\``).join(', ')}`);
+                }
+              }
+            } catch { /* ignore */ }
+          }
+
+          let scopeText = `## File Ownership Scope\nFocus your edits on these owned paths to avoid conflicts with parallel agents:\n${cleanPaths.map((p) => `- \`${p}\``).join('\n')}`;
+          if (peerBlocks.length > 0) {
+            scopeText += `\n\nDo NOT modify files owned by parallel peer tasks in this stage:\n${peerBlocks.join('\n')}`;
+          }
+          parts.push(scopeText);
+        }
+      }
+    } catch { /* ignore malformed JSON */ }
+  }
+
+  try {
+    const blackboardRows = db.prepare(
+      'SELECT category, key, value FROM blackboard_entries WHERE pipeline_id = ? ORDER BY updated_at DESC LIMIT 15',
+    ).all(task.pipeline_id) as { category: string; key: string; value: string }[];
+
+    if (blackboardRows.length > 0) {
+      const bbText = blackboardRows
+        .map((r) => `- [${r.category}] ${r.key}: ${r.value}`)
+        .join('\n');
+      const bbSection = buildPromptContextSection(
+        task,
+        'Shared Factory Blackboard',
+        [{
+          allowCompaction: options?.allowContextCompaction,
+          content: bbText,
+          maxLines: 20,
+          maxTokens: 320,
+          sourceKey: 'blackboard',
+          sourceType: 'shared_memory',
+          title: 'Factory Blackboard',
+        }],
+        options?.cycleId,
+      );
+      if (bbSection) {
+        parts.push(bbSection);
+      }
+    }
+    parts.push(
+      '## Shared Blackboard Protocol\nIf you establish key API contracts, ports, schemas, or architectural decisions that downstream agents need, emit:\n`[BLACKBOARD key="short_key" category="contract"]Concise value[/BLACKBOARD]`',
+    );
+  } catch { /* ignore if absent */ }
+
+  // 2c. AgentFlow 2.2: Cross-Project Episodic Playbook Memory
+  try {
+    const playbookContext = [task.name, task.input, pipeline?.rules ?? '', task.owned_paths_json ?? ''].join('\n');
+    const playbooks = findRelevantPlaybooks(playbookContext, { limit: 5, incrementUsage: true });
+    const pbBlock = formatPlaybooksForPrompt(playbooks);
+    if (pbBlock) {
+      parts.push(pbBlock);
+    }
+  } catch { /* table may not exist in minimal unit-test fixtures */ }
 
   // 3. Context from completed dependency tasks
   const deps = db.prepare(
@@ -667,7 +788,15 @@ function resolveWorkingDir(taskId: string, pipelineId: string): string {
     return worktree.path;
   }
 
-  // Fixer/spawned task: reuse source task's worktree (same branch, no fork)
+  // Reuse an explicitly assigned worktree first (critical for temp merge-conflict fixers
+  // whose worktree_path points to an isolated detached temp worktree rather than the source task's worktree).
+  if (taskMeta?.worktree_path && existsSync(taskMeta.worktree_path)) {
+    db.prepare('UPDATE tasks SET worktree_status = ? WHERE id = ?')
+      .run('active', taskId);
+    return taskMeta.worktree_path;
+  }
+
+  // Fixer/spawned task without its own worktree: reuse source task's worktree (same branch, no fork)
   if ((taskMeta?.task_type === 'system' || taskMeta?.task_type === 'spawned') && taskMeta?.source_task_id) {
     const sourceTask = db.prepare('SELECT worktree_path FROM tasks WHERE id = ?')
       .get(taskMeta.source_task_id) as { worktree_path: string | null } | undefined;
@@ -676,13 +805,6 @@ function resolveWorkingDir(taskId: string, pipelineId: string): string {
         .run(sourceTask.worktree_path, 'active', taskId);
       return sourceTask.worktree_path;
     }
-  }
-
-  // Reuse existing worktree if present (e.g., after merge conflict resolution)
-  if (taskMeta?.worktree_path && existsSync(taskMeta.worktree_path)) {
-    db.prepare('UPDATE tasks SET worktree_status = ? WHERE id = ?')
-      .run('active', taskId);
-    return taskMeta.worktree_path;
   }
 
   ensureGitignore(projectDir);
@@ -1185,8 +1307,8 @@ async function handleTaskFailure(
 
     recalcPipelineStatus(task.pipeline_id);
 
-    // Re-enqueue for execution
-    workerPool.enqueue({
+    // Re-enqueue for execution immediately after current WorkerPool slot clears
+    workerPool.requeue({
       taskId,
       pipelineId: task.pipeline_id,
       taskName: task.name,
@@ -1323,6 +1445,155 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
     return;
   }
 
+  // Safety: AgentFlow 2.0 Pipeline Budget Guard
+  const budgetCheck = enforcePipelineBudget(task.pipeline_id);
+  if (!budgetCheck.allowed) {
+    db.prepare('UPDATE tasks SET status = ? WHERE id = ?').run('blocked', taskId);
+    eventBus.emit('task:blocked', {
+      taskId,
+      pipelineId: task.pipeline_id,
+      taskName: task.name,
+      status: 'blocked',
+      reason: `Pipeline budget cap exceeded ($${budgetCheck.status.spentUsd.toFixed(2)} / $${budgetCheck.status.capUsd?.toFixed(2) ?? '?'})`,
+    });
+    return;
+  }
+
+  // Safety: AgentFlow 2.2 Risk-Based Policy Guardrails
+  try {
+    const policyEval = evaluateTaskPolicy({
+      text: [
+        task.name,
+        task.input,
+        task.current_input ?? '',
+        task.user_note ?? '',
+        followUpPrompt ?? '',
+      ].join('\n'),
+    });
+    if (policyEval.matches.length > 0) {
+      const topMatch = policyEval.matches[0]!;
+      const policyLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
+      if (policyEval.decision === 'block') {
+        db.prepare('UPDATE tasks SET status = ? WHERE id = ?').run('blocked', taskId);
+        policyLog.run(
+          task.pipeline_id,
+          logTimestamp(),
+          'error',
+          `[Policy] Blocked '${task.name}' — ${topMatch.name} (${topMatch.matchedText})`,
+        );
+        eventBus.emit('policy:triggered', {
+          taskId,
+          pipelineId: task.pipeline_id,
+          taskName: task.name,
+          status: 'blocked',
+          policyId: topMatch.policyId,
+          policyName: topMatch.name,
+          category: topMatch.category,
+          action: 'block',
+          matchedText: topMatch.matchedText,
+        });
+        eventBus.emit('task:blocked', {
+          taskId,
+          pipelineId: task.pipeline_id,
+          taskName: task.name,
+          status: 'blocked',
+          reason: `Guardrail policy '${topMatch.name}' blocked execution`,
+        });
+        recalcPipelineStatus(task.pipeline_id);
+        return;
+      }
+
+      if (
+        policyEval.decision === 'require_approval'
+        && task.iteration === 0
+        && (task.approval === 'auto' || task.approval === 'on_error')
+        && !followUpPrompt
+      ) {
+        db.prepare("UPDATE tasks SET status = 'awaiting_approval', approval = 'manual' WHERE id = ?").run(taskId);
+        policyLog.run(
+          task.pipeline_id,
+          logTimestamp(),
+          'warning',
+          `[Policy] '${task.name}' requires approval — ${topMatch.name} (${topMatch.matchedText})`,
+        );
+        eventBus.emit('policy:triggered', {
+          taskId,
+          pipelineId: task.pipeline_id,
+          taskName: task.name,
+          status: 'awaiting_approval',
+          policyId: topMatch.policyId,
+          policyName: topMatch.name,
+          category: topMatch.category,
+          action: 'require_approval',
+          matchedText: topMatch.matchedText,
+        });
+        eventBus.emit('task:approval_needed', {
+          taskId,
+          pipelineId: task.pipeline_id,
+          taskName: task.name,
+          status: 'awaiting_approval',
+        });
+        recalcPipelineStatus(task.pipeline_id);
+        return;
+      }
+
+      if (policyEval.decision === 'warn') {
+        policyLog.run(
+          task.pipeline_id,
+          logTimestamp(),
+          'warning',
+          `[Policy] Warning on '${task.name}' — ${topMatch.name} (${topMatch.matchedText})`,
+        );
+        eventBus.emit('policy:triggered', {
+          taskId,
+          pipelineId: task.pipeline_id,
+          taskName: task.name,
+          status: 'running',
+          policyId: topMatch.policyId,
+          policyName: topMatch.name,
+          category: topMatch.category,
+          action: 'warn',
+          matchedText: topMatch.matchedText,
+        });
+      }
+    }
+  } catch { /* non-fatal if policy table absent in minimal unit tests */ }
+
+  // AgentFlow 2.2: Adaptive Model Routing (when enabled in Settings)
+  if (task.iteration === 0 && !followUpPrompt) {
+    try {
+      let ownedPaths: string[] = [];
+      if (task.owned_paths_json) {
+        const parsed = JSON.parse(task.owned_paths_json) as unknown;
+        if (Array.isArray(parsed)) {
+          ownedPaths = parsed.filter((p): p is string => typeof p === 'string');
+        }
+      }
+      let taskTags: string[] = [];
+      try {
+        const tagRows = db.prepare(
+          'SELECT t.name FROM tags t JOIN task_tags tt ON tt.tag_id = t.id WHERE tt.task_id = ?',
+        ).all(taskId) as Array<{ name: string }>;
+        taskTags = tagRows.map((r) => r.name);
+      } catch { /* ignore */ }
+      const route = selectAdaptiveModel({
+        pipelineId: task.pipeline_id,
+        taskName: task.name,
+        prompt: task.current_input || task.input,
+        currentModel: task.model,
+        tags: taskTags,
+        ownedPaths,
+        healCount: task.heal_count ?? 0,
+      });
+      if (route.changed) {
+        task.model = route.selectedModel;
+        db.prepare('UPDATE tasks SET model = ? WHERE id = ?').run(route.selectedModel, taskId);
+        db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)')
+          .run(task.pipeline_id, logTimestamp(), 'model', `[Router] '${task.name}' ${route.originalModel} → ${route.selectedModel} (${route.reason})`);
+      }
+    } catch { /* non-fatal */ }
+  }
+
   // 1. Increment iteration
   db.prepare('UPDATE tasks SET iteration = iteration + 1, status = ? WHERE id = ?')
     .run('running', taskId);
@@ -1400,6 +1671,9 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
   } = inferAttemptContext(taskId, cycle.id, task.agent_id, task.model, followUpPrompt, task.retry_count);
   const attemptNumber = getNextAttemptNumber(cycle.id);
 
+  const executor = createExecutor(task.model);
+  const allowContextCompaction = executor.type !== 'api';
+
   let resumeSessionId: string | undefined;
   const lastRunWithSession = db.prepare(
     `SELECT provider_session_id, session_id, model_used
@@ -1412,16 +1686,17 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
     model_used: string | null;
   } | undefined;
   if (lastRunWithSession?.provider_session_id || lastRunWithSession?.session_id) {
-    // Only resume if the provider matches — can't resume a Claude session with Gemini
+    // Only resume if the provider matches AND the CLI actually supports headless resume
+    // (Codex saves thread_id but has resumeFlag = null; sending resume-only prompt would drop context).
     const prevProvider = lastRunWithSession.model_used?.split(':')[0];
     const currentProvider = task.model?.split(':')[0];
-    if (prevProvider && currentProvider && prevProvider === currentProvider) {
+    const cliSupportsResume =
+      executor.type === 'cli' &&
+      Boolean(currentProvider && CLI_TEMPLATES[currentProvider]?.resumeFlag);
+    if (prevProvider && currentProvider && prevProvider === currentProvider && cliSupportsResume) {
       resumeSessionId = lastRunWithSession.provider_session_id ?? lastRunWithSession.session_id ?? undefined;
     }
   }
-
-  const executor = createExecutor(task.model);
-  const allowContextCompaction = executor.type !== 'api';
 
   let prompt = resumeSessionId
     ? assembleResumeInput(task, agent, followUpPrompt)
@@ -1492,6 +1767,19 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
   eventBus.emit('task:started', {
     taskId, pipelineId: task.pipeline_id, taskName: task.name, status: 'running',
   });
+
+  // AgentFlow 2.2: Auto-capture pre-run Time-Travel Checkpoint
+  try {
+    captureTaskCheckpoint({
+      pipelineId: task.pipeline_id,
+      taskId,
+      taskName: task.name,
+      runId,
+      label: `Pre-Run Attempt #${attempt}`,
+      workingDir,
+      taskStatus: 'running',
+    });
+  } catch { /* non-fatal in non-git workspaces */ }
 
   const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
   insertLog.run(task.pipeline_id, logTimestamp(), 'model',
@@ -1678,6 +1966,156 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       // Save parsed output to the execution run (per-run, never overwritten)
       db.prepare('UPDATE execution_runs SET parsed_output = ? WHERE id = ?')
         .run(cleanOutput, runId);
+      refreshTaskUsageMetrics(taskId, db);
+
+      // AgentFlow 2.0: Run deterministic Hard Verification Gates before completing
+      const verification = await runVerificationGatesForTask({
+        pipelineId: task.pipeline_id,
+        taskId,
+        taskName: task.name,
+        stage: task.stage,
+        workingDir,
+        runId,
+        attemptNumber,
+      });
+
+      if (!verification.passed) {
+        const currentHealCount = task.heal_count ?? 0;
+        const maxHealLoops = task.max_heal_loops ?? 3;
+        const healDecision = evaluateSelfHeal({
+          pipelineId: task.pipeline_id,
+          taskId,
+          agentId: task.agent_id,
+          currentModel: task.model,
+          currentHealCount,
+          maxHealLoops,
+          failedRuns: verification.requiredFailed,
+          workingDir,
+        });
+
+        const budgetPostCheck = enforcePipelineBudget(task.pipeline_id);
+
+        if (healDecision.shouldHeal && budgetPostCheck.allowed) {
+          const nextModel = healDecision.escalatedModel ?? task.model;
+          if (healDecision.escalatedModel) {
+            db.prepare(
+              'UPDATE tasks SET model = ?, escalated_from_model = COALESCE(escalated_from_model, ?) WHERE id = ?',
+            ).run(healDecision.escalatedModel, task.model, taskId);
+            insertLog.run(
+              task.pipeline_id,
+              logTimestamp(),
+              'model',
+              `'${task.name}' escalated ${task.model} → ${healDecision.escalatedModel} for self-healing`,
+            );
+            eventBus.emit('task:escalated', {
+              taskId,
+              pipelineId: task.pipeline_id,
+              taskName: task.name,
+              status: 'queued',
+              fromModel: task.model,
+              toModel: healDecision.escalatedModel,
+              reason: `Verification failed on attempt ${healDecision.nextHealCount}`,
+            });
+          }
+
+          db.prepare(
+            "UPDATE tasks SET status = 'queued', verification_status = 'healing', heal_count = ?, iteration = MAX(0, iteration - 1) WHERE id = ?",
+          ).run(healDecision.nextHealCount, taskId);
+
+          reopenCycle(cycle.id);
+          setCycleStatus(cycle.id, 'queued');
+          createConversationMessage({
+            taskId,
+            cycleId: cycle.id,
+            runId,
+            role: 'system',
+            messageType: 'event',
+            content: `Verification gate failed (${verification.requiredFailed.map((g) => g.gateName ?? g.gateId).join(', ')}). Entering autonomous self-heal loop ${healDecision.nextHealCount}/${maxHealLoops}${healDecision.escalatedModel ? ` (escalated → ${healDecision.escalatedModel})` : ''}.`,
+            agentId: task.agent_id,
+            provider,
+            modelUsed: nextModel,
+            meta: {
+              healCount: healDecision.nextHealCount,
+              maxHealLoops,
+              failedGates: verification.requiredFailed.map((g) => g.gateName ?? g.gateId),
+              escalatedModel: healDecision.escalatedModel,
+            },
+          });
+
+          insertLog.run(
+            task.pipeline_id,
+            logTimestamp(),
+            'warning',
+            `'${task.name}' failed verification — autonomous self-heal ${healDecision.nextHealCount}/${maxHealLoops}`,
+          );
+
+          eventBus.emit('task:healing', {
+            taskId,
+            pipelineId: task.pipeline_id,
+            taskName: task.name,
+            status: 'queued',
+            healCount: healDecision.nextHealCount,
+            maxHealLoops,
+            failedGates: verification.requiredFailed.map((g) => g.gateName ?? g.gateId),
+            model: nextModel,
+          });
+
+          recalcPipelineStatus(task.pipeline_id);
+
+          workerPool.requeue({
+            taskId,
+            pipelineId: task.pipeline_id,
+            taskName: task.name,
+            execute: () => runTask(taskId, healDecision.feedbackPrompt),
+          });
+          return;
+        }
+
+        // Cannot heal further (thrash detected, budget exceeded, or max loops reached)
+        if (healDecision.thrashDetected) {
+          eventBus.emit('task:thrash_detected', {
+            taskId,
+            pipelineId: task.pipeline_id,
+            taskName: task.name,
+            status: 'failed',
+            reason: healDecision.reason,
+            signature: healDecision.signature,
+          });
+        }
+
+        const failReason = !budgetPostCheck.allowed
+          ? `Budget cap exceeded during self-healing ($${budgetPostCheck.status.spentUsd.toFixed(2)} / $${budgetPostCheck.status.capUsd?.toFixed(2) ?? '?'})`
+          : healDecision.reason;
+
+        db.prepare("UPDATE tasks SET status = 'failed', verification_status = 'failed' WHERE id = ?").run(taskId);
+        setCycleStatus(cycle.id, 'failed');
+        createConversationMessage({
+          taskId,
+          cycleId: cycle.id,
+          runId,
+          role: 'system',
+          messageType: 'error',
+          content: failReason,
+          agentId: task.agent_id,
+          provider,
+          modelUsed: task.model,
+          meta: { verificationFailed: true, thrashDetected: healDecision.thrashDetected },
+        });
+        insertLog.run(task.pipeline_id, logTimestamp(), 'error', `'${task.name}' verification failed — ${failReason}`);
+        eventBus.emit('task:failed', {
+          taskId,
+          pipelineId: task.pipeline_id,
+          taskName: task.name,
+          status: 'failed',
+          error: failReason,
+          attempt,
+        });
+        if (budgetPostCheck.allowed) {
+          recalcPipelineStatus(task.pipeline_id);
+        }
+        return;
+      }
+
       upsertConversationMessage({
         id: conversationState.lastAssistantMessageId ?? `msg_${runId}_final`,
         taskId,
@@ -1719,6 +2157,38 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       const durationStr = `${(result.durationMs / 1000).toFixed(1)}s`;
       const cascadeResult = completeAndCascade(taskId, cleanOutput, durationStr, effectiveTokens);
       refreshTaskUsageMetrics(taskId, db);
+
+      // AgentFlow 2.2: Capture post-verification Time-Travel Checkpoint
+      try {
+        captureTaskCheckpoint({
+          pipelineId: task.pipeline_id,
+          taskId,
+          taskName: task.name,
+          runId,
+          label: `Verified Attempt #${attempt}`,
+          workingDir,
+          taskStatus: 'completed',
+        });
+      } catch { /* non-fatal */ }
+
+      // AgentFlow 2.2: Auto-distill cross-project Playbook lesson if task succeeded after self-healing
+      if ((task.heal_count ?? 0) > 0) {
+        try {
+          const pRow = db.prepare('SELECT name FROM pipelines WHERE id = ?')
+            .get(task.pipeline_id) as { name: string } | undefined;
+          const prevFailed = db.prepare(
+            "SELECT DISTINCT g.name FROM gate_runs r JOIN verification_gates g ON g.id = r.gate_id WHERE r.task_id = ? AND r.status != 'passed' LIMIT 5",
+          ).all(taskId) as Array<{ name: string }>;
+          distillPlaybookFromHeal({
+            pipelineId: task.pipeline_id,
+            pipelineName: pRow?.name ?? task.pipeline_id,
+            taskId,
+            taskName: task.name,
+            failedGateNames: prevFailed.map((r) => r.name),
+            resolutionSummary: cleanOutput.slice(0, 420),
+          });
+        } catch { /* non-fatal */ }
+      }
 
       // Auto-promote a completed merge-conflict fixer's commit onto the base
       // branch. Without this, the fixer's merge commit lives on a detached
@@ -1810,6 +2280,41 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
           }
         }
       }
+
+      // Closed-loop Blackboard publishing: extract structured [BLACKBOARD] markers from agent output
+      try {
+        const bbEntries = extractBlackboardMarkers(cleanOutput);
+        for (const entry of bbEntries) {
+          upsertBlackboardEntry({
+            pipelineId: task.pipeline_id,
+            taskId,
+            agentId: task.agent_id,
+            category: entry.category,
+            key: entry.key,
+            value: entry.value,
+          });
+        }
+        if (bbEntries.length === 0 && task.stage === 0 && cleanOutput.trim()) {
+          const concise = cleanOutput.trim().replace(/\s+/g, ' ').slice(0, 420);
+          upsertBlackboardEntry({
+            pipelineId: task.pipeline_id,
+            taskId,
+            agentId: task.agent_id,
+            category: 'architecture',
+            key: `stage0:${task.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40)}`,
+            value: concise,
+          });
+        }
+        if (bbEntries.length > 0) {
+          eventBus.emit('blackboard:updated', {
+            taskId,
+            pipelineId: task.pipeline_id,
+            taskName: task.name,
+            status: 'completed',
+            entriesCount: bbEntries.length,
+          });
+        }
+      } catch { /* non-fatal if blackboard table unavailable in test fixture */ }
 
       // Enqueue cascaded auto-running tasks into worker pool
       for (const cascadedId of cascadeResult.cascaded) {
@@ -2492,7 +2997,7 @@ export function spawnGitConflictFixer(
 
   const instructions = operation === 'merge'
     ? [
-        `1. Run: git checkout ${mainBranch}`,
+        `1. You are already in an isolated temp worktree checked out at target branch '${mainBranch}' (detached HEAD). Do NOT run git checkout ${mainBranch}.`,
         `2. Run: git merge ${branch} --no-edit`,
         '3. Resolve ALL conflict markers (<<<<<<< / ======= / >>>>>>>)',
         '4. Stage resolved files: git add <file>',
@@ -2529,8 +3034,8 @@ export function spawnGitConflictFixer(
     db.prepare(`
       INSERT INTO tasks (id, pipeline_id, name, agent_id, model, approval, status,
         stage, stage_id, input, sort_order, timeout_ms, task_type, source_task_id,
-        worktree_path, worktree_status, conflict_base_sha, conflict_branch_sha, created_at)
-      VALUES (?, ?, ?, ?, ?, 'auto', 'running', ?, ?, ?, ?, ?, 'system', ?, ?, 'active', ?, ?, ?)
+        branch, worktree_path, worktree_status, conflict_base_sha, conflict_branch_sha, created_at)
+      VALUES (?, ?, ?, ?, ?, 'auto', 'queued', ?, ?, ?, ?, ?, 'system', ?, ?, ?, 'active', ?, ?, ?)
     `).run(
       fixerId,
       pipelineId,
@@ -2543,6 +3048,7 @@ export function spawnGitConflictFixer(
       (task.sort_order ?? 0) + 1,
       task.timeout_ms,
       taskId,
+      mainBranch,
       worktreePath,
       baseSha,
       branchSha,
@@ -2593,7 +3099,7 @@ export function finalizeMergeFixerTask(fixerTaskId: string): void {
   const db = getDb();
 
   const fixer = db.prepare(
-    `SELECT id, pipeline_id, name, task_type, source_task_id, worktree_path
+    `SELECT id, pipeline_id, name, task_type, source_task_id, branch, worktree_path
      FROM tasks WHERE id = ?`,
   ).get(fixerTaskId) as {
     id: string;
@@ -2601,6 +3107,7 @@ export function finalizeMergeFixerTask(fixerTaskId: string): void {
     name: string;
     task_type: string | null;
     source_task_id: string | null;
+    branch: string | null;
     worktree_path: string | null;
   } | undefined;
 
@@ -2621,7 +3128,8 @@ export function finalizeMergeFixerTask(fixerTaskId: string): void {
   const projectDir = resolveProjectDir(source.pipeline_id);
   const pipelineBase = resolvePipelineBaseRef(source.pipeline_id);
   const baseBranch =
-    pipelineBase && pipelineBase !== 'HEAD' ? pipelineBase : detectDefaultBranch(projectDir);
+    fixer.branch?.trim() ||
+    (pipelineBase && pipelineBase !== 'HEAD' ? pipelineBase : detectDefaultBranch(projectDir));
   const taskBranch = `task/${source.id}`;
 
   const result = finalizeTempMergeWorktree(projectDir, baseBranch, fixer.worktree_path);
@@ -2839,4 +3347,45 @@ export function spawnMergeFixerTask(
     taskName: `Merge Conflict: ${blockedTask.name}`,
     execute: () => runTask(fixerId),
   });
+}
+
+const BLACKBOARD_BLOCK_RE = /\[BLACKBOARD\s+([^\]]+)\]([\s\S]*?)\[\/BLACKBOARD\]/gi;
+
+/**
+ * Extract structured shared-memory announcements emitted by agents:
+ *   [BLACKBOARD key="api_routes" category="contract"]GET /api/invoices[/BLACKBOARD]
+ */
+export function extractBlackboardMarkers(
+  output: string,
+): Array<{ key: string; category: string; value: string }> {
+  if (!output || !output.includes('BLACKBOARD')) return [];
+  const entries: Array<{ key: string; category: string; value: string }> = [];
+  const seen = new Set<string>();
+  let match: RegExpExecArray | null;
+  BLACKBOARD_BLOCK_RE.lastIndex = 0;
+
+  while ((match = BLACKBOARD_BLOCK_RE.exec(output)) !== null) {
+    const attrStr = match[1] ?? '';
+    const rawValue = (match[2] ?? '').trim();
+    if (!rawValue) continue;
+
+    const keyMatch = attrStr.match(/key=["']([^"']+)["']/i);
+    const catMatch = attrStr.match(/category=["']([^"']+)["']/i);
+    const key = keyMatch?.[1]?.trim();
+    if (!key) continue;
+
+    const category = catMatch?.[1]?.trim() || 'decision';
+    const dedupKey = `${category}::${key}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    entries.push({
+      key: key.slice(0, 120),
+      category: category.slice(0, 60),
+      value: rawValue.slice(0, 2000),
+    });
+    if (entries.length >= 10) break;
+  }
+
+  return entries;
 }

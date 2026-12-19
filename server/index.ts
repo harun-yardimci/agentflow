@@ -8,7 +8,9 @@ import { createTables } from './db/schema.js';
 import { seedDatabase } from './db/seed.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { seedSafetyRules, listRules, toggleRule } from './safety/index.js';
+import { seedGuardrailPolicies } from './safety/policy-engine.js';
 import { recoverOrphans, setupCascadeListener } from './engine/pipeline-runner.js';
+import { setupSupervisorListener } from './engine/director-service.js';
 import { startCleanupScheduler, stopCleanupScheduler } from './engine/cleanup-service.js';
 import { startRateLimitResumer, stopRateLimitResumer } from './engine/rate-limit-resumer.js';
 import { startRoutineScheduler, stopRoutineScheduler } from './engine/routine-scheduler.js';
@@ -34,6 +36,11 @@ import routineRoutes from './routes/routines.js';
 import filesystemRoutes from './routes/filesystem.js';
 import gitRoutes from './routes/git.js';
 import uploadRoutes from './routes/uploads.js';
+import eventsRoutes from './routes/events.js';
+import factoryRoutes from './routes/factory.js';
+import autonomyRoutes from './routes/autonomy.js';
+import { seedBuiltinBlueprints } from './services/blueprint-service.js';
+import { stopAllPreviews } from './engine/preview-manager.js';
 import { resolveAppPort } from './config/ports.js';
 import { resolvePackageRoot } from './lib/runtime-paths.js';
 import { createMcpServer } from '../mcp/server.js';
@@ -56,13 +63,19 @@ app.use(cors({
     cb(ok ? null : new Error('Not allowed by CORS'), ok);
   },
 }));
-app.use(express.json());
+app.use(express.json({
+  verify: (req, _res, buf) => {
+    (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+  },
+}));
 
 // Initialize database
 const db = getDb();
 createTables(db);
 seedDatabase(db);
 seedSafetyRules();
+seedGuardrailPolicies();
+seedBuiltinBlueprints();
 
 const APP_PORT = resolveAppPort();
 const isProduction = process.env.NODE_ENV === 'production';
@@ -83,8 +96,9 @@ startWorktreeCleanupScheduler();
 startRateLimitResumer();
 startRoutineScheduler();
 
-// Setup cascade event listeners
+// Setup cascade & autonomous supervisor event listeners
 setupCascadeListener();
+setupSupervisorListener();
 
 // Reload worker pool settings
 workerPool.loadMaxConcurrent();
@@ -108,6 +122,9 @@ app.use('/api', routineRoutes);
 app.use('/api/filesystem', filesystemRoutes);
 app.use('/api', gitRoutes);
 app.use('/api', uploadRoutes);
+app.use('/api', eventsRoutes);
+app.use('/api', factoryRoutes);
+app.use('/api', autonomyRoutes);
 
 // ─── Setup / Onboarding ───
 
@@ -330,6 +347,7 @@ function shutdown() {
   stopWorktreeCleanupScheduler();
   stopRateLimitResumer();
   stopRoutineScheduler();
+  stopAllPreviews();
   closeDb();
 
   if (httpServer) {

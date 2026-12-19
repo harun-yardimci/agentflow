@@ -33,13 +33,26 @@ export const PipelineStageSchema = z.object({
   maxParallel: z.number().int().min(0).default(0),
 });
 
+export const AutonomyModeEnum = z.enum(['autopilot', 'gates_only', 'supervised']);
+
+const SafeGitBranchSchema = z
+  .string()
+  .max(200)
+  .refine(
+    (v) => v === '' || (!v.trim().startsWith('-') && !v.includes('..') && !v.includes('@{') && !/[\s~^:?*[\]\\]/.test(v)),
+    'Invalid git branch name',
+  );
+
 export const CreatePipelineSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(PIPELINE_DESCRIPTION_MAX).default(''),
   rules: z.string().max(PIPELINE_RULES_MAX).default(''),
   enabledAgents: z.array(z.string()).default([]),
   workingDir: z.string().trim().min(1).max(PIPELINE_WORKING_DIR_MAX),
-  gitBranch: z.string().max(200).nullable().default(null),
+  gitBranch: SafeGitBranchSchema.nullable().default(null),
+  autonomyMode: AutonomyModeEnum.optional(),
+  budgetCapUsd: z.number().positive().max(100_000).nullable().optional(),
+  blueprintId: z.string().max(100).nullable().optional(),
   stages: z.array(PipelineStageSchema).optional(),
   tasks: z.array(z.object({
     name: z.string().min(1),
@@ -52,14 +65,30 @@ export const CreatePipelineSchema = z.object({
   })).optional(),
 });
 
+const PipelineStatusEnum = z.enum([
+  'queued',
+  'running',
+  'paused',
+  'completed',
+  'blocked',
+  'failed',
+  'awaiting_approval',
+  'rejected',
+  'skipped',
+]);
+
 export const UpdatePipelineSchema = z.object({
   name: z.string().min(1).max(200).optional(),
-  status: TaskStatusEnum.optional(),
+  status: PipelineStatusEnum.optional(),
   description: z.string().max(PIPELINE_DESCRIPTION_MAX).optional(),
   rules: z.string().max(PIPELINE_RULES_MAX).optional(),
   enabledAgents: z.array(z.string()).optional(),
   workingDir: z.string().trim().min(1).max(PIPELINE_WORKING_DIR_MAX).optional(),
-  gitBranch: z.string().max(200).nullable().optional(),
+  gitBranch: SafeGitBranchSchema.nullable().optional(),
+  autonomyMode: AutonomyModeEnum.optional(),
+  budgetCapUsd: z.number().positive().max(100_000).nullable().optional(),
+  blueprintId: z.string().max(100).nullable().optional(),
+  integrationBranch: SafeGitBranchSchema.nullable().optional(),
 });
 
 export const CreateTaskSchema = z.object({
@@ -76,6 +105,8 @@ export const CreateTaskSchema = z.object({
   useWorktree: z.boolean().default(true),
   branch: z.string().max(200).nullable().default(null),
   autoRetry: z.boolean().default(false),
+  ownedPaths: z.array(z.string().max(300)).max(50).optional(),
+  maxHealLoops: z.number().int().min(0).max(10).optional(),
 });
 
 export const UpdateTaskSchema = z.object({
@@ -94,6 +125,8 @@ export const UpdateTaskSchema = z.object({
   useWorktree: z.boolean().optional(),
   branch: z.string().max(200).nullable().optional(),
   autoRetry: z.boolean().optional(),
+  ownedPaths: z.array(z.string().max(300)).max(50).optional(),
+  maxHealLoops: z.number().int().min(0).max(10).optional(),
 });
 
 export const MoveTaskSchema = z.object({
@@ -111,6 +144,7 @@ export const CreateAgentSchema = z.object({
   title: z.string().max(200).default(''),
   avatarSeed: z.string().max(100).default(''),
   defaultModel: ModelKeyEnum.default('claude:sonnet'),
+  escalationModel: ModelKeyEnum.nullable().optional(),
   prompt: z.string().default(''),
 });
 
@@ -120,6 +154,7 @@ export const UpdateAgentSchema = z.object({
   title: z.string().max(200).optional(),
   avatarSeed: z.string().max(100).optional(),
   defaultModel: ModelKeyEnum.optional(),
+  escalationModel: ModelKeyEnum.nullable().optional(),
   prompt: z.string().optional(),
 });
 

@@ -13,6 +13,8 @@ interface AgentRow {
   title: string;
   avatar_seed: string;
   default_model: string;
+  escalation_model?: string | null;
+  capabilities_json?: string;
   prompt: string;
 }
 
@@ -24,6 +26,14 @@ function formatAgent(row: AgentRow) {
     title: row.title ?? '',
     avatarSeed: row.avatar_seed ?? '',
     defaultModel: row.default_model,
+    escalationModel: row.escalation_model ?? null,
+    capabilities: (() => {
+      try {
+        return JSON.parse(row.capabilities_json || '{}') as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    })(),
     prompt: row.prompt,
   };
 }
@@ -44,8 +54,8 @@ router.get('/:id', (req, res) => {
 router.post('/', validate(CreateAgentSchema), (req, res) => {
   const db = getDb();
   const id = req.body.id || `agent_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  db.prepare('INSERT INTO agents (id, name, icon, title, avatar_seed, default_model, prompt) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(id, req.body.name, req.body.icon, req.body.title ?? '', req.body.avatarSeed ?? '', req.body.defaultModel, req.body.prompt);
+  db.prepare('INSERT INTO agents (id, name, icon, title, avatar_seed, default_model, escalation_model, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, req.body.name, req.body.icon, req.body.title ?? '', req.body.avatarSeed ?? '', req.body.defaultModel, req.body.escalationModel ?? null, req.body.prompt);
   const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(id) as AgentRow;
   res.status(201).json(formatAgent(agent));
 });
@@ -63,6 +73,7 @@ router.put('/:id', validate(UpdateAgentSchema), (req, res) => {
   if (req.body.title !== undefined) { fields.push('title = ?'); values.push(req.body.title); }
   if (req.body.avatarSeed !== undefined) { fields.push('avatar_seed = ?'); values.push(req.body.avatarSeed); }
   if (req.body.defaultModel !== undefined) { fields.push('default_model = ?'); values.push(req.body.defaultModel); }
+  if (req.body.escalationModel !== undefined) { fields.push('escalation_model = ?'); values.push(req.body.escalationModel); }
   if (req.body.prompt !== undefined) { fields.push('prompt = ?'); values.push(req.body.prompt); }
 
   if (fields.length > 0) {
