@@ -31,6 +31,15 @@ import {
   startPreviewServer,
   stopPreviewServer,
 } from '../engine/preview-manager.js';
+import { generateRepoMap } from '../services/repo-map-service.js';
+import { listReplanHistory, runWaveDynamicReplan } from '../engine/dynamic-replanner.js';
+import { serializeOverlappingTasks } from '../engine/scope-guard.js';
+import { syncPrFeedbackViaGh } from '../services/pr-feedback-service.js';
+import {
+  ensureCiWorkflow,
+  getGitHubDeliveryStatus,
+  provisionGitHubRepository,
+} from '../services/github-delivery-service.js';
 
 const router = Router();
 const getParam = (value: string | string[]): string =>
@@ -330,6 +339,125 @@ router.post('/factory/:pid/preview/start', validate(PreviewStartSchema), async (
 router.post('/factory/:pid/preview/stop', (req, res) => {
   const pid = getParam(req.params.pid);
   res.json(stopPreviewServer(pid));
+});
+
+// ─── AgentFlow 3.0: AST Repo-Map, Dynamic Wave Re-Planner, Conflict Scheduler & PR Sync ───
+
+router.get('/factory/:pid/repo-map', (req, res) => {
+  const pid = getParam(req.params.pid);
+  const db = getDb();
+  const row = db.prepare('SELECT working_dir FROM pipelines WHERE id = ?').get(pid) as { working_dir: string } | undefined;
+  if (!row) throw new AppError(404, 'Pipeline not found');
+  const forceRefresh = req.query.refresh === 'true';
+  const writeFile = req.query.write === 'true';
+  res.json(generateRepoMap(row.working_dir, { forceRefresh, writeFile }));
+});
+
+const ReplanSchema = z.object({
+  completedStage: z.number().int().min(0).max(50).optional(),
+  force: z.boolean().optional(),
+  skipLlm: z.boolean().optional(),
+}).optional().default({});
+
+router.get('/factory/:pid/replan/history', (req, res) => {
+  const pid = getParam(req.params.pid);
+  const db = getDb();
+  const exists = db.prepare('SELECT id FROM pipelines WHERE id = ?').get(pid);
+  if (!exists) throw new AppError(404, 'Pipeline not found');
+  res.json(listReplanHistory(pid));
+});
+
+router.post('/factory/:pid/replan', validate(ReplanSchema), async (req, res, next) => {
+  try {
+    const pid = getParam(req.params.pid);
+    const body = req.body as z.infer<typeof ReplanSchema>;
+    const db = getDb();
+    let stageIdx = body.completedStage;
+    if (stageIdx === undefined) {
+      // Choose the stage immediately preceding the earliest remaining queued wave so downstream tasks are targeted
+      const queuedRow = db
+        .prepare("SELECT MIN(stage) AS min_q FROM tasks WHERE pipeline_id = ? AND status = 'queued' AND archived_at IS NULL")
+        .get(pid) as { min_q: number | null };
+      if (queuedRow && queuedRow.min_q !== null && queuedRow.min_q > 0) {
+        stageIdx = queuedRow.min_q - 1;
+      } else {
+        const row = db
+          .prepare("SELECT COALESCE(MAX(stage), 0) AS s FROM tasks WHERE pipeline_id = ? AND status = 'completed' AND archived_at IS NULL")
+          .get(pid) as { s: number };
+        stageIdx = row?.s ?? 0;
+      }
+    }
+    const result = await runWaveDynamicReplan({
+      pipelineId: pid,
+      completedStage: stageIdx,
+      force: body.force ?? true,
+      skipLlm: body.skipLlm,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/factory/:pid/serialize-scope', (req, res) => {
+  const pid = getParam(req.params.pid);
+  const db = getDb();
+  const exists = db.prepare('SELECT id FROM pipelines WHERE id = ?').get(pid);
+  if (!exists) throw new AppError(404, 'Pipeline not found');
+  const edges = serializeOverlappingTasks(pid);
+  res.json({ pipelineId: pid, serializedCount: edges.length, edges });
+});
+
+const SyncPrFeedbackSchema = z.object({
+  autoStart: z.boolean().optional(),
+}).optional().default({});
+
+router.post('/factory/:pid/sync-pr-feedback', validate(SyncPrFeedbackSchema), async (req, res, next) => {
+  try {
+    const pid = getParam(req.params.pid);
+    const body = req.body as z.infer<typeof SyncPrFeedbackSchema>;
+    res.json(await syncPrFeedbackViaGh(pid, { autoStart: body.autoStart }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── Zero-to-Deploy GitHub Repo Provisioning & CI Workflow ───
+
+router.get('/factory/:pid/github/status', async (req, res, next) => {
+  try {
+    res.json(await getGitHubDeliveryStatus(getParam(req.params.pid)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+const CreateGitHubRepoSchema = z.object({
+  repoName: z.string().trim().max(140).optional(),
+  visibility: z.enum(['private', 'public']).optional(),
+  ensureCi: z.boolean().optional(),
+  pushInitial: z.boolean().optional(),
+}).optional().default({});
+
+router.post('/factory/:pid/github/create-repo', validate(CreateGitHubRepoSchema), async (req, res, next) => {
+  try {
+    const pid = getParam(req.params.pid);
+    const body = req.body as z.infer<typeof CreateGitHubRepoSchema>;
+    res.status(201).json(await provisionGitHubRepository(pid, body));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/factory/:pid/github/ci-workflow', (req, res) => {
+  const pid = getParam(req.params.pid);
+  const db = getDb();
+  const row = db
+    .prepare('SELECT working_dir, blueprint_id FROM pipelines WHERE id = ?')
+    .get(pid) as { working_dir: string; blueprint_id: string | null } | undefined;
+  if (!row) throw new AppError(404, 'Pipeline not found');
+  const overwrite = (req.body as { overwrite?: boolean } | undefined)?.overwrite === true;
+  res.status(201).json(ensureCiWorkflow(row.working_dir, row.blueprint_id ?? undefined, overwrite));
 });
 
 export default router;

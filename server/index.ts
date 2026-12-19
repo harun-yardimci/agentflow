@@ -7,9 +7,15 @@ import { getDb, closeDb, getDbPath } from './db/connection.js';
 import { createTables } from './db/schema.js';
 import { seedDatabase } from './db/seed.js';
 import { errorHandler } from './middleware/error-handler.js';
+import {
+  getAllowedRemoteOrigins,
+  remoteAuthMiddleware,
+  resolveActiveApiToken,
+  setActiveBindHost,
+} from './middleware/auth-middleware.js';
 import { seedSafetyRules, listRules, toggleRule } from './safety/index.js';
 import { seedGuardrailPolicies } from './safety/policy-engine.js';
-import { recoverOrphans, setupCascadeListener } from './engine/pipeline-runner.js';
+import { recoverOrphans, setupCascadeListener, startPipeline } from './engine/pipeline-runner.js';
 import { setupSupervisorListener } from './engine/director-service.js';
 import { startCleanupScheduler, stopCleanupScheduler } from './engine/cleanup-service.js';
 import { startRateLimitResumer, stopRateLimitResumer } from './engine/rate-limit-resumer.js';
@@ -19,6 +25,10 @@ import {
   stopWorktreeCleanupScheduler,
 } from './engine/worktree-cleanup-service.js';
 import { workerPool } from './engine/worker-pool.js';
+import {
+  startDurableQueueHeartbeat,
+  stopDurableQueueHeartbeat,
+} from './engine/durable-queue.js';
 import { detectProviders } from './executor/index.js';
 import { startNotificationService } from './notifications/index.js';
 import pipelineRoutes from './routes/pipelines.js';
@@ -41,6 +51,7 @@ import factoryRoutes from './routes/factory.js';
 import autonomyRoutes from './routes/autonomy.js';
 import { seedBuiltinBlueprints } from './services/blueprint-service.js';
 import { stopAllPreviews } from './engine/preview-manager.js';
+import { stopAllWorktreeE2eServers } from './engine/worktree-e2e-runner.js';
 import { resolveAppPort } from './config/ports.js';
 import { resolvePackageRoot } from './lib/runtime-paths.js';
 import { createMcpServer } from '../mcp/server.js';
@@ -51,15 +62,17 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = resolvePackageRoot(import.meta.url);
 const distPath = join(PACKAGE_ROOT, 'dist');
 
-// Restrict CORS to loopback origins. The dashboard is served same-origin (prod)
-// or proxied server-side by Vite (dev), so cross-origin browser requests should
-// only ever come from localhost. A wildcard here would let any website the user
-// visits drive the API (CSRF), which — combined with task execution — is unsafe.
+// Restrict CORS to loopback origins + explicitly configured remote_allowed_origins.
 app.use(cors({
+  credentials: true,
   origin: (origin, cb) => {
     // Same-origin / non-browser requests (curl, MCP) send no Origin header.
     if (!origin) return cb(null, true);
-    const ok = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+    const isLoopbackOrigin = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+    if (isLoopbackOrigin) return cb(null, true);
+    const allowed = getAllowedRemoteOrigins();
+    const cleanOrigin = origin.replace(/\/+$/, '');
+    const ok = allowed.includes(cleanOrigin);
     cb(ok ? null : new Error('Not allowed by CORS'), ok);
   },
 }));
@@ -68,6 +81,10 @@ app.use(express.json({
     (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
   },
 }));
+
+// Enforce optional Remote API Token / Session Auth across /api/* and /mcp/*
+app.use('/api', remoteAuthMiddleware);
+app.use('/mcp', remoteAuthMiddleware);
 
 // Initialize database
 const db = getDb();
@@ -87,24 +104,22 @@ const PORT = isProduction ? APP_PORT : APP_PORT + 1;
 db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('project_root', process.cwd());
 db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('database_path', getDbPath());
 
+// Setup cascade & autonomous supervisor event listeners BEFORE orphan recovery
+// so recovered/fast-terminating tasks never drop events or miss concurrency limits
+setupCascadeListener();
+setupSupervisorListener();
+workerPool.loadMaxConcurrent();
+startNotificationService();
+
 // Recover orphaned tasks from previous crash/restart
 recoverOrphans();
 
-// Start cleanup scheduler (log rotation, old data purge)
+// Start cleanup scheduler (log rotation, old data purge) & durable lease heartbeat
 startCleanupScheduler();
 startWorktreeCleanupScheduler();
 startRateLimitResumer();
 startRoutineScheduler();
-
-// Setup cascade & autonomous supervisor event listeners
-setupCascadeListener();
-setupSupervisorListener();
-
-// Reload worker pool settings
-workerPool.loadMaxConcurrent();
-
-// Start notification service (Telegram, Slack)
-startNotificationService();
+startDurableQueueHeartbeat(() => workerPool.getRunningTaskIds(), (pid) => startPipeline(pid));
 
 // Mount REST API routes
 app.use('/api/pipelines', pipelineRoutes);
@@ -295,8 +310,20 @@ app.use(errorHandler);
 let httpServer: ReturnType<typeof app.listen> | null = null;
 
 // Bind to loopback by default so the API (which can execute CLI agents) isn't
-// exposed to the local network. Set AGENTFLOW_HOST=0.0.0.0 to opt into LAN access.
-const HOST = process.env.AGENTFLOW_HOST?.trim() || '127.0.0.1';
+// exposed to the local network without authentication.
+// Setting AGENTFLOW_HOST=0.0.0.0 requires AGENTFLOW_API_TOKEN or remote_auth_enabled=true.
+const RAW_HOST = process.env.AGENTFLOW_HOST?.trim() || '127.0.0.1';
+const IS_LOOPBACK_BIND = RAW_HOST === '127.0.0.1' || RAW_HOST === 'localhost' || RAW_HOST === '::1';
+const authAtBoot = resolveActiveApiToken();
+const HOST = !IS_LOOPBACK_BIND && !authAtBoot.enabled && process.env.AGENTFLOW_ALLOW_UNAUTHENTICATED_REMOTE !== 'true'
+  ? (() => {
+      console.warn(
+        `[AgentFlow] Refusing unauthenticated non-loopback bind (${RAW_HOST}) — configure AGENTFLOW_API_TOKEN or enable Remote Auth in Settings. Falling back to 127.0.0.1.`,
+      );
+      return '127.0.0.1';
+    })()
+  : RAW_HOST;
+setActiveBindHost(HOST);
 
 function startServer(port: number): void {
   const server = app.listen(port, HOST, () => {
@@ -339,7 +366,7 @@ function shutdown() {
   }
   shuttingDown = true;
 
-  const aborted = workerPool.abortAll();
+  const aborted = workerPool.abortAll({ shutdown: true });
   if (aborted > 0) {
     console.log(`[Shutdown] Aborted ${aborted} running/queued tasks`);
   }
@@ -347,7 +374,9 @@ function shutdown() {
   stopWorktreeCleanupScheduler();
   stopRateLimitResumer();
   stopRoutineScheduler();
+  stopDurableQueueHeartbeat();
   stopAllPreviews();
+  stopAllWorktreeE2eServers();
   closeDb();
 
   if (httpServer) {

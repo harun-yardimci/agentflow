@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'child_process';
+import { execFile, spawn, type ChildProcess } from 'child_process';
 import type { Writable } from 'stream';
 import { CLI_TEMPLATES, buildCliArgs } from './cli-templates.js';
 import type { BaseExecutor, ExecutorInput, ExecutorResult } from './types.js';
@@ -7,6 +7,12 @@ import { parseStdoutLine } from './control-protocol.js';
 import { getDb } from '../db/connection.js';
 import { getProviderKey, getModelCliFlag } from '../lib/provider-utils.js';
 import { getAdditionalWorkspaceDirs } from './codex-sandbox.js';
+import {
+  buildAgentContainerArgs,
+  extractAllowedAgentSandboxEnv,
+  getDockerSandboxStatus,
+  isAgentSandboxEnabled,
+} from './docker-sandbox.js';
 
 export class CLIExecutor implements BaseExecutor {
   readonly type = 'cli';
@@ -14,6 +20,16 @@ export class CLIExecutor implements BaseExecutor {
   private aborted = false;
   private stdinWriter: Writable | null = null;
   private pendingControlRequests = 0;
+  private activeContainerName: string | null = null;
+
+  private cleanupActiveContainer(): void {
+    const name = this.activeContainerName;
+    if (!name) return;
+    this.activeContainerName = null;
+    try {
+      execFile('docker', ['rm', '-f', name], { timeout: 5_000 }, () => { /* best-effort container teardown */ });
+    } catch { /* ignore */ }
+  }
 
   async execute(
     input: ExecutorInput,
@@ -50,7 +66,21 @@ export class CLIExecutor implements BaseExecutor {
     // Extract non-image attachment paths for --file flags (Claude/Gemini)
     const attachmentFiles = input.attachments?.files
       ?.map((f) => `.attachments/${f.originalName}`) ?? [];
-    const additionalWorkspaceDirs = getAdditionalWorkspaceDirs(input.workingDir);
+    // Determine Agent-Level Docker Sandbox mode BEFORE building CLI args so host-only
+    // paths (additionalWorkspaceDirs) are omitted when running inside a container.
+    let useAgentSandbox = false;
+    if (isAgentSandboxEnabled()) {
+      const sbx = await getDockerSandboxStatus();
+      if (sbx.available && sbx.agentImageReady) {
+        useAgentSandbox = true;
+      } else if (sbx.available && !sbx.agentImageReady) {
+        onStderr?.(`[AgentSandbox] Image "${sbx.agentImage}" not built yet — run "npm run sandbox:build" (or Settings -> Build Sandbox Image). Falling back to host worktree.\n`);
+      } else {
+        onStderr?.(`[AgentSandbox] Docker daemon unavailable (${sbx.reason ?? 'offline'}) — running CLI on host worktree.\n`);
+      }
+    }
+
+    const additionalWorkspaceDirs = useAgentSandbox ? [] : getAdditionalWorkspaceDirs(input.workingDir);
 
     const args = buildCliArgs(template, input.prompt, {
       skipPermissions: isInteractive ? false : skipPermissions,
@@ -70,6 +100,7 @@ export class CLIExecutor implements BaseExecutor {
     const startTime = Date.now();
     this.aborted = false;
     this.pendingControlRequests = 0;
+    this.activeContainerName = null;
 
     // Strip env vars that cause Claude CLI to detect nested session
     const cleanEnv = { ...process.env };
@@ -85,15 +116,47 @@ export class CLIExecutor implements BaseExecutor {
       }
     }
 
+    let spawnCommand = template.command;
+    let spawnArgs = args;
+    let spawnEnv: Record<string, string | undefined> = { ...cleanEnv, ...input.env };
+
+    if (useAgentSandbox) {
+      const containerName = `af_agent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const mergedSecretEnv = { ...process.env, ...input.env };
+      try {
+        const containerArgs = buildAgentContainerArgs({
+          workingDir: input.workingDir,
+          command: template.command,
+          cliArgs: args,
+          env: mergedSecretEnv,
+          interactiveStdin: isInteractive || template.useStdin,
+          containerName,
+        });
+        spawnCommand = 'docker';
+        spawnArgs = containerArgs;
+        // Provide allowlisted keys strictly in child env so `docker run -e KEY` inherits them without argv exposure
+        spawnEnv = {
+          ...cleanEnv,
+          ...extractAllowedAgentSandboxEnv(mergedSecretEnv),
+        };
+        this.activeContainerName = containerName;
+      } catch (err) {
+        spawnCommand = template.command;
+        spawnArgs = args;
+        this.activeContainerName = null;
+        onStderr?.(`[AgentSandbox] Falling back to host execution: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+
     return new Promise<ExecutorResult>((resolve, reject) => {
       // Codex requires stdin to be a TTY; use 'ignore' to avoid "stdin is not a terminal"
-      const stdinMode = (template.command === 'codex' && !isInteractive && !template.useStdin)
+      const stdinMode = (spawnCommand === 'codex' && !isInteractive && !template.useStdin)
         ? 'ignore' as const
         : 'pipe' as const;
 
-      const proc = spawn(template.command, args, {
+      const proc = spawn(spawnCommand, spawnArgs, {
         cwd: input.workingDir,
-        env: { ...cleanEnv, ...input.env },
+        env: spawnEnv,
         timeout: isInteractive ? 0 : input.timeoutMs, // Interactive: no spawn timeout, we manage it ourselves
         stdio: [stdinMode, 'pipe', 'pipe'],
       });
@@ -109,6 +172,11 @@ export class CLIExecutor implements BaseExecutor {
       const settleWith = (result: ExecutorResult): void => {
         if (settled) return;
         settled = true;
+        if (this.aborted || result.stderr.startsWith('TIMEOUT:') || result.stderr.startsWith('SAFETY_TIMEOUT:')) {
+          this.cleanupActiveContainer();
+        } else {
+          this.activeContainerName = null;
+        }
         this.process = null;
         this.stdinWriter = null;
         this.pendingControlRequests = 0;
@@ -283,6 +351,7 @@ export class CLIExecutor implements BaseExecutor {
         : (input.timeoutMs > 0 ? input.timeoutMs + SAFETY_MARGIN_MS : MAX_SAFETY_MS);
 
       const safetyTimer = setTimeout(() => {
+        this.cleanupActiveContainer();
         try { proc.kill('SIGKILL'); } catch { /* process may already be dead */ }
         settleWith({
           output: stdout,
@@ -324,6 +393,7 @@ export class CLIExecutor implements BaseExecutor {
 
   abort(): void {
     this.aborted = true;
+    this.cleanupActiveContainer();
     if (this.process && !this.process.killed) {
       this.process.kill('SIGTERM');
       setTimeout(() => {

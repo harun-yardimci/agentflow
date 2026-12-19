@@ -38,6 +38,8 @@ router.get('/', (_req, res) => {
   res.json(serializeSettings(rows));
 });
 
+const AUTH_MANAGED_SETTING_KEYS = new Set(['remote_auth_enabled', 'remote_api_token']);
+
 /** PUT /api/settings — upsert settings, encrypting sensitive values */
 router.put('/', validate(UpdateSettingsSchema), (req, res) => {
   const db = getDb();
@@ -45,6 +47,8 @@ router.put('/', validate(UpdateSettingsSchema), (req, res) => {
   const run = db.transaction(() => {
     for (const [key, value] of Object.entries(req.body as Record<string, string>)) {
       const canonicalKey = toCanonicalSettingKey(key);
+      // Auth state is managed strictly by /api/autonomy/auth/* so saving Settings never silently disables auth
+      if (AUTH_MANAGED_SETTING_KEYS.has(canonicalKey)) continue;
       if (SENSITIVE_KEYS.has(canonicalKey)) {
         // Skip if value is masked (user didn't change it)
         if (isMaskedValue(value)) continue;

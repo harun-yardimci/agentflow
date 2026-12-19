@@ -2,6 +2,17 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
+import {
+  executeInteractiveFlowOnPage,
+  type E2eFlowStep,
+  type InteractiveLocatorLike,
+} from './e2e-flow-runner.js';
+
+export interface PlaywrightStatus {
+  installed: boolean;
+  installCommand: string;
+  note: string;
+}
 
 export interface GateArtifactRecord {
   id: string;
@@ -151,9 +162,15 @@ export function cleanupPipelineGateArtifacts(pipelineId: string): void {
 }
 
 interface PlaywrightRouteLike {
-  request: () => { url: () => string };
+  request: () => { url: () => string; isNavigationRequest?: () => boolean; headers?: () => Record<string, string> };
   continue: () => Promise<void>;
   abort: (reason?: string) => Promise<void>;
+  fulfill?: (opts: { status?: number; headers?: Record<string, string>; body?: string | Buffer }) => Promise<void>;
+  fetch?: (opts?: { maxRedirects?: number }) => Promise<{
+    status: () => number;
+    headers: () => Record<string, string>;
+    body: () => Promise<Buffer>;
+  }>;
 }
 
 interface PlaywrightBrowserLike {
@@ -165,9 +182,16 @@ interface PlaywrightPageLike {
   on: (event: string, listener: (arg: unknown) => void) => void;
   route: (url: string, handler: (route: PlaywrightRouteLike) => Promise<void> | void) => Promise<void>;
   goto: (url: string, opts?: { waitUntil?: string; timeout?: number }) => Promise<{ status: () => number } | null>;
+  url?: () => string;
   title: () => Promise<string>;
   evaluate: <T>(fn: () => T) => Promise<T>;
   screenshot: (opts: { path: string; fullPage?: boolean }) => Promise<Buffer>;
+  locator?: (selector: string) => InteractiveLocatorLike;
+  getByLabel?: (text: string, opts?: { exact?: boolean }) => InteractiveLocatorLike;
+  getByPlaceholder?: (text: string, opts?: { exact?: boolean }) => InteractiveLocatorLike;
+  getByRole?: (role: string, opts?: { name?: string | RegExp }) => InteractiveLocatorLike;
+  getByText?: (text: string, opts?: { exact?: boolean }) => InteractiveLocatorLike;
+  waitForTimeout?: (ms: number) => Promise<void>;
 }
 
 export function isLoopbackUrl(urlStr: string): boolean {
@@ -217,26 +241,73 @@ export async function fetchLoopbackSafely(
 }
 
 interface PlaywrightModuleLike {
-  chromium?: { launch: (opts?: { headless?: boolean }) => Promise<PlaywrightBrowserLike> };
+  chromium?: {
+    launch: (opts?: { headless?: boolean }) => Promise<PlaywrightBrowserLike>;
+    executablePath?: () => string;
+  };
 }
 
-async function tryLoadPlaywright(): Promise<PlaywrightModuleLike | null> {
+let cachedPlaywright: PlaywrightModuleLike | null = null;
+let lastPlaywrightMissAt = 0;
+const PLAYWRIGHT_MISS_TTL_MS = 10_000;
+
+function hasPlaywrightChromiumBinary(mod: PlaywrightModuleLike): boolean {
+  if (!mod.chromium?.launch) return false;
+  if (typeof mod.chromium.executablePath === 'function') {
+    try {
+      const execPath = mod.chromium.executablePath();
+      if (execPath && !existsSync(execPath)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function tryLoadPlaywright(forceRefresh = false): Promise<PlaywrightModuleLike | null> {
+  if (cachedPlaywright) {
+    if (hasPlaywrightChromiumBinary(cachedPlaywright)) {
+      return cachedPlaywright;
+    }
+    cachedPlaywright = null;
+  }
+  if (!forceRefresh && Date.now() - lastPlaywrightMissAt < PLAYWRIGHT_MISS_TTL_MS) {
+    return null;
+  }
   try {
     const modName = 'playwright';
     const mod = (await import(modName)) as PlaywrightModuleLike;
-    if (mod?.chromium?.launch) return mod;
+    if (hasPlaywrightChromiumBinary(mod)) {
+      cachedPlaywright = mod;
+      return mod;
+    }
   } catch {
     // Playwright optional dependency not installed
   }
+  lastPlaywrightMissAt = Date.now();
   return null;
+}
+
+/** Report whether optional Playwright Chromium runtime is available for full interactive Browser QA */
+export async function getPlaywrightStatus(): Promise<PlaywrightStatus> {
+  const pw = await tryLoadPlaywright(true);
+  return {
+    installed: Boolean(pw?.chromium),
+    installCommand: 'npm i -D playwright && npx playwright install chromium',
+    note: pw?.chromium
+      ? 'Playwright headless Chromium ready — full interactive E2E flows & Vision Self-Heal screenshots enabled.'
+      : 'Playwright Chromium binary not ready — Browser QA uses HTTP/HTML fallback. Install Playwright & Chromium for interactive click/fill flows & screenshots.',
+  };
 }
 
 /**
  * Browser-in-the-Loop QA Gate (`browser_qa`):
  * - Strictly enforces localhost/127.0.0.1 target URLs (anti-SSRF).
  * - When Playwright is installed, boots headless Chromium (1280x800), checks console errors,
- *   uncaught page errors, HTTP >=400 responses, blank-screen detection, and saves a visual
- *   screenshot artifact.
+ *   uncaught page errors, HTTP >=400 responses, blank-screen detection, executes interactive
+ *   E2E user flows when provided, and saves a visual screenshot artifact.
  * - When Playwright is not installed, gracefully verifies DOM/HTML integrity over HTTP with
  *   clear diagnostic output so the pipeline never crashes on missing optional browsers.
  */
@@ -244,6 +315,9 @@ export async function runBrowserQaGate(options: {
   urlSpec: string;
   pipelineId: string;
   timeoutMs: number;
+  expectedTerms?: string[];
+  requireExpectedTerms?: boolean;
+  flowSteps?: E2eFlowStep[];
 }): Promise<BrowserQaOutcome> {
   const start = Date.now();
   const trimmed = options.urlSpec.trim();
@@ -288,14 +362,60 @@ export async function runBrowserQaGate(options: {
       browser = await pw.chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
-      // Enforce loopback-only network access for redirects and subresources inside Playwright
+      // Enforce loopback-only network access for redirects and subresources inside Playwright:
+      //  - Non-loopback subresources (CDN fonts/analytics) receive 204 so they don't pollute console errors
+      //  - Loopback responses with 3xx Location headers pointing off-loopback are blocked (anti-SSRF)
+      let ssrfBlockedTarget: string | null = null;
       await page.route('**/*', async (route) => {
-        const reqUrl = route.request().url();
-        if (isLoopbackUrl(reqUrl)) {
-          await route.continue();
-        } else {
-          await route.abort('blockedbyclient');
+        const req = route.request();
+        const reqUrl = req.url();
+        if (!isLoopbackUrl(reqUrl)) {
+          if (req.isNavigationRequest?.()) {
+            ssrfBlockedTarget = reqUrl;
+            await route.abort('blockedbyclient');
+          } else if (route.fulfill) {
+            await route.fulfill({ status: 204, body: '' });
+          } else {
+            await route.abort('blockedbyclient');
+          }
+          return;
         }
+
+        const reqAccept = (req.headers?.()?.accept ?? '').toLowerCase();
+        if (reqAccept.includes('text/event-stream')) {
+          await route.continue();
+          return;
+        }
+
+        if (route.fetch && route.fulfill && /^https?:/i.test(reqUrl)) {
+          try {
+            const fetched = await route.fetch({ maxRedirects: 0 });
+            const st = fetched.status();
+            const headers = fetched.headers();
+            if (st >= 300 && st < 400) {
+              const loc = headers['location'] ?? headers['Location'];
+              if (loc) {
+                const target = new URL(loc, reqUrl).toString();
+                if (!isLoopbackUrl(target)) {
+                  ssrfBlockedTarget = target;
+                  await route.abort('blockedbyclient');
+                  return;
+                }
+              }
+            }
+            const contentType = (headers['content-type'] ?? headers['Content-Type'] ?? '').toLowerCase();
+            if (contentType.includes('text/event-stream')) {
+              await route.continue();
+              return;
+            }
+            const body = await fetched.body();
+            await route.fulfill({ status: st, headers, body });
+            return;
+          } catch {
+            // Fall through to standard continue if route.fetch isn't applicable (e.g. websocket/special scheme)
+          }
+        }
+        await route.continue();
       });
 
       const consoleErrors: string[] = [];
@@ -305,7 +425,10 @@ export async function runBrowserQaGate(options: {
       page.on('console', (msg: unknown) => {
         const rec = msg as { type?: () => string; text?: () => string };
         if (rec.type?.() === 'error') {
-          consoleErrors.push((rec.text?.() ?? 'console.error').slice(0, 240));
+          const text = (rec.text?.() ?? 'console.error').slice(0, 240);
+          if (!text.includes('ERR_BLOCKED_BY_CLIENT')) {
+            consoleErrors.push(text);
+          }
         }
       });
       page.on('pageerror', (err: unknown) => {
@@ -324,6 +447,17 @@ export async function runBrowserQaGate(options: {
         timeout: Math.max(3_000, Math.min(options.timeoutMs, 25_000)),
       });
 
+      const finalPageUrl = page.url?.() ?? parsed.toString();
+      if (ssrfBlockedTarget || !isLoopbackUrl(finalPageUrl)) {
+        return {
+          status: 'failed',
+          exitCode: 1,
+          stdout: '',
+          stderr: `Blocked non-loopback navigation/redirect during Browser QA: "${ssrfBlockedTarget ?? finalPageUrl}"`,
+          durationMs: Date.now() - start,
+        };
+      }
+
       const httpStatus = response?.status() ?? 0;
       const title = await page.title().catch(() => '');
       const domCheck = await page.evaluate(() => {
@@ -331,17 +465,49 @@ export async function runBrowserQaGate(options: {
           document?: {
             body?: { innerText?: string; scrollWidth?: number };
             documentElement?: { clientWidth?: number };
+            querySelectorAll?: (selector: string) => { length: number };
           };
         }).document;
-        const textLen = (doc?.body?.innerText ?? '').trim().length;
+        const bodyText = (doc?.body?.innerText ?? '').trim();
+        const textLen = bodyText.length;
         const overflowPx = (doc?.body?.scrollWidth ?? 0) - (doc?.documentElement?.clientWidth ?? 0);
-        return { textLen, overflowPx };
+        const interactiveCount = doc?.querySelectorAll?.('button, a[href], input, select, textarea')?.length ?? 0;
+        return { textLen, overflowPx, interactiveCount, bodySample: bodyText.slice(0, 20_000) };
       });
+
+      // Execute interactive E2E user journey steps (click/fill/assert) before taking the final screenshot
+      // so Vision Self-Heal sees the exact screen state where an interactive step failed.
+      let flowExecution: Awaited<ReturnType<typeof executeInteractiveFlowOnPage>> | null = null;
+      if (options.flowSteps && options.flowSteps.length > 0) {
+        flowExecution = await executeInteractiveFlowOnPage({
+          page,
+          baseUrl: parsed.origin,
+          steps: options.flowSteps,
+          stepTimeoutMs: Math.min(6_000, Math.max(2_000, Math.floor(options.timeoutMs / Math.max(2, options.flowSteps.length)))),
+          isLoopbackUrl,
+        });
+
+        const postFlowUrl = page.url?.() ?? parsed.toString();
+        if (ssrfBlockedTarget || !isLoopbackUrl(postFlowUrl)) {
+          return {
+            status: 'failed',
+            exitCode: 1,
+            stdout: '',
+            stderr: `Blocked non-loopback navigation/redirect during interactive E2E flow: "${ssrfBlockedTarget ?? postFlowUrl}"`,
+            durationMs: Date.now() - start,
+          };
+        }
+      }
 
       const outDir = join(getGateArtifactsBaseDir(), options.pipelineId.replace(/[^a-zA-Z0-9_-]/g, '_'));
       mkdirSync(outDir, { recursive: true });
       const screenshotPath = join(outDir, `qa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`);
       await page.screenshot({ path: screenshotPath, fullPage: false });
+
+      const expectedTerms = options.expectedTerms ?? [];
+      const lowerBody = `${title}\n${domCheck.bodySample}`.toLowerCase();
+      const matchedTerms = expectedTerms.filter((term) => lowerBody.includes(term.toLowerCase()));
+      const missingTerms = expectedTerms.filter((term) => !lowerBody.includes(term.toLowerCase()));
 
       const problems: string[] = [];
       if (httpStatus >= 400 || httpStatus === 0) problems.push(`HTTP status ${httpStatus}`);
@@ -349,6 +515,12 @@ export async function runBrowserQaGate(options: {
       if (consoleErrors.length > 0) problems.push(`${consoleErrors.length} console error(s): ${consoleErrors[0]}`);
       if (failedRequests.length > 0) problems.push(`${failedRequests.length} failed request(s): ${failedRequests[0]}`);
       if (domCheck.textLen === 0) problems.push('Rendered page body has no visible text (possible blank screen)');
+      if (options.requireExpectedTerms && missingTerms.length > 0) {
+        problems.push(`Missing SPEC acceptance content: ${missingTerms.map((t) => `"${t}"`).join(', ')}`);
+      }
+      if (flowExecution && !flowExecution.ok && flowExecution.failureSummary) {
+        problems.push(flowExecution.failureSummary);
+      }
 
       const meta = {
         mode: 'playwright',
@@ -360,6 +532,16 @@ export async function runBrowserQaGate(options: {
         failedRequests,
         textLen: domCheck.textLen,
         overflowPx: domCheck.overflowPx,
+        interactiveCount: domCheck.interactiveCount,
+        matchedTerms,
+        missingTerms,
+        interactiveFlow: flowExecution
+          ? {
+              ok: flowExecution.ok,
+              stepsExecuted: flowExecution.stepsExecuted,
+              results: flowExecution.results,
+            }
+          : undefined,
       };
 
       if (problems.length > 0) {
@@ -445,13 +627,61 @@ export async function runBrowserQaGate(options: {
 
     const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
     const title = titleMatch?.[1]?.trim() ?? '';
+    const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+    const bodyHtml = bodyMatch ? bodyMatch[1]! : html.replace(/<head[\s\S]*?<\/head>/gi, ' ');
+    const visibleBodyText = bodyHtml
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const visibleTextLen = visibleBodyText.length;
+    const isClientSpaShell = visibleTextLen < 12 && /<script\b/i.test(html);
+
+    const strippedLower = `${title} ${visibleBodyText}`.toLowerCase();
+    const expectedTerms = options.expectedTerms ?? [];
+    const matchedTerms = expectedTerms.filter((term) => strippedLower.includes(term.toLowerCase()));
+    const missingTerms = expectedTerms.filter((term) => !strippedLower.includes(term.toLowerCase()));
+
+    if (options.requireExpectedTerms && missingTerms.length > 0 && !isClientSpaShell) {
+      return {
+        status: 'failed',
+        exitCode: 1,
+        stdout: `HTTP ${res.status} at ${finalUrl} (title="${title}")`,
+        stderr: `Browser QA (HTTP fallback) missing SPEC acceptance content: ${missingTerms.map((t) => `"${t}"`).join(', ')}`,
+        durationMs: Date.now() - start,
+        meta: {
+          mode: 'http_fallback',
+          url: parsed.toString(),
+          title,
+          httpStatus: res.status,
+          bytes: html.length,
+          visibleTextLen,
+          isClientSpaShell,
+          matchedTerms,
+          missingTerms,
+        },
+      };
+    }
+
     return {
       status: 'passed',
       exitCode: 0,
       stdout: `Browser QA passed (HTTP fallback — install 'playwright' for full screenshot & console capture): HTTP ${res.status}, title="${title}", ${html.length} bytes`,
       stderr: '',
       durationMs: Date.now() - start,
-      meta: { mode: 'http_fallback', url: parsed.toString(), title, httpStatus: res.status, bytes: html.length },
+      meta: {
+        mode: 'http_fallback',
+        url: parsed.toString(),
+        title,
+        httpStatus: res.status,
+        bytes: html.length,
+        visibleTextLen,
+        isClientSpaShell,
+        matchedTerms,
+        missingTerms,
+      },
     };
   } catch (err) {
     return {

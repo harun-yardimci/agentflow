@@ -17,7 +17,15 @@ import {
   listGuardrailPolicies,
   updateGuardrailPolicy,
 } from '../safety/policy-engine.js';
-import { selectAdaptiveModel } from '../engine/model-router.js';
+import { getModelPerformanceStats, selectAdaptiveModel } from '../engine/model-router.js';
+import { getDurableQueueStatus, recoverDurableQueue } from '../engine/durable-queue.js';
+import {
+  getFactoryEvalScorecard,
+  listLiveBenchmarkScenarios,
+  runFactoryEvalSuite,
+  runLiveBenchmarkSuite,
+} from '../services/eval-service.js';
+import { startPipeline } from '../engine/pipeline-runner.js';
 import {
   createManualCheckpoint,
   forkTaskFromCheckpoint,
@@ -26,9 +34,22 @@ import {
 } from '../services/checkpoint-service.js';
 import {
   getGateArtifactFile,
+  getPlaywrightStatus,
   listTaskGateArtifacts,
 } from '../engine/browser-qa-runner.js';
-import { getDockerSandboxStatus } from '../executor/docker-sandbox.js';
+import {
+  buildAgentSandboxImage,
+  getDockerSandboxStatus,
+} from '../executor/docker-sandbox.js';
+import {
+  clearAuthSessionCookie,
+  disableRemoteAuth,
+  getRemoteAuthStatus,
+  resolveActiveApiToken,
+  rotateRemoteApiToken,
+  setAuthSessionCookie,
+  verifyTokenConstantTime,
+} from '../middleware/auth-middleware.js';
 import {
   handleGenericWebhook,
   handleGitHubWebhook,
@@ -215,12 +236,34 @@ router.get('/gate-artifacts/:artifactId/raw', (req, res) => {
   res.sendFile(file.filePath);
 });
 
-// ─── Ephemeral Docker Sandbox Status ───
+// ─── Ephemeral Docker Sandbox Status & Image Builder ───
 
 router.get('/sandbox/status', async (req, res, next) => {
   try {
     const refresh = req.query.refresh === 'true';
     res.json(await getDockerSandboxStatus(refresh));
+  } catch (err) {
+    next(err);
+  }
+});
+
+const BuildSandboxImageSchema = z.object({
+  imageTag: z.string().trim().min(1).max(160).optional(),
+}).optional().default({});
+
+router.post('/sandbox/build', validate(BuildSandboxImageSchema), async (req, res, next) => {
+  try {
+    const body = req.body as z.infer<typeof BuildSandboxImageSchema>;
+    const result = await buildAgentSandboxImage(body.imageTag);
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/autonomy/playwright/status', async (_req, res, next) => {
+  try {
+    res.json(await getPlaywrightStatus());
   } catch (err) {
     next(err);
   }
@@ -234,9 +277,17 @@ function enforceWebhookAuth(req: Request, signatureHeader: string | undefined): 
     .prepare("SELECT value FROM settings WHERE key = 'webhook_secret'")
     .get() as { value: string } | undefined;
   const rawStored = secretRow?.value?.trim() ?? '';
-  const secret = rawStored ? decrypt(rawStored).trim() : '';
 
-  if (secret) {
+  if (rawStored) {
+    let secret = '';
+    try {
+      secret = decrypt(rawStored).trim();
+    } catch {
+      throw new AppError(500, 'Configured webhook_secret could not be decrypted — re-save it in Settings');
+    }
+    if (!secret) {
+      throw new AppError(500, 'Configured webhook_secret could not be decrypted — re-save it in Settings');
+    }
     const rawBody = (req as Request & { rawBody?: Buffer }).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
     if (!verifyWebhookSignature(rawBody, signatureHeader, secret)) {
       throw new AppError(401, 'Invalid or missing webhook HMAC-SHA256 signature');
@@ -281,12 +332,15 @@ router.post(
   '/webhooks/github',
   webhookAuthMiddleware((req) => req.header('x-hub-signature-256')),
   (req, res) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      throw new AppError(400, 'Invalid GitHub webhook JSON object payload');
+    }
     const eventType = req.header('x-github-event') ?? 'issues';
     const deliveryId = req.header('x-github-delivery') ?? null;
     const result = handleGitHubWebhook({
       eventType,
       deliveryId,
-      payload: (req.body ?? {}) as GitHubIssueWebhookPayload,
+      payload: req.body as GitHubIssueWebhookPayload,
     });
     res.status(result.pipelineId ? 201 : 200).json(result);
   },
@@ -313,5 +367,119 @@ router.post(
     res.status(201).json(result);
   },
 );
+
+// ─── AgentFlow 3.0: Durable Queue, Empirical Model Stats & Factory Eval Harness ───
+
+router.get('/autonomy/queue/status', (_req, res) => {
+  res.json(getDurableQueueStatus());
+});
+
+const RecoverQueueSchema = z.object({
+  autoResume: z.boolean().optional(),
+}).optional().default({});
+
+router.post('/autonomy/queue/recover', validate(RecoverQueueSchema), (req, res) => {
+  const body = req.body as z.infer<typeof RecoverQueueSchema>;
+  const report = recoverDurableQueue({
+    activeTaskIds: new Set(workerPool.getRunningTaskIds()),
+    autoResume: body.autoResume,
+    startupMode: false,
+    resumePipeline: (pid) => startPipeline(pid),
+  });
+  res.json(report);
+});
+
+router.get('/autonomy/models/performance', (req, res) => {
+  const rawDays = typeof req.query.days === 'string' ? Number.parseInt(req.query.days, 10) : 30;
+  const days = Number.isFinite(rawDays) && rawDays > 0 && rawDays <= 365 ? rawDays : 30;
+  res.json(getModelPerformanceStats(days));
+});
+
+router.get('/autonomy/evals/scorecard', (req, res) => {
+  const rawDays = typeof req.query.days === 'string' ? Number.parseInt(req.query.days, 10) : 30;
+  const days = Number.isFinite(rawDays) && rawDays > 0 && rawDays <= 365 ? rawDays : 30;
+  res.json(getFactoryEvalScorecard(days));
+});
+
+router.post('/autonomy/evals/run', (req, res) => {
+  const body = (req.body ?? {}) as { suiteName?: string };
+  const suiteName = typeof body.suiteName === 'string' && body.suiteName.trim()
+    ? body.suiteName.trim().slice(0, 80)
+    : 'autonomy-v30-core';
+  const result = runFactoryEvalSuite(suiteName);
+  res.status(201).json(result);
+});
+
+// ─── Live LLM End-to-End Benchmarks ───
+
+router.get('/autonomy/evals/benchmarks', (_req, res) => {
+  res.json(listLiveBenchmarkScenarios());
+});
+
+const RunLiveBenchmarkSchema = z.object({
+  scenarioId: z.string().trim().min(1).max(80),
+  models: z.array(z.string().trim().min(1).max(80)).min(1).max(4),
+  timeoutMs: z.number().int().min(15_000).max(300_000).optional(),
+});
+
+router.post('/autonomy/evals/benchmark', validate(RunLiveBenchmarkSchema), async (req, res, next) => {
+  try {
+    const body = req.body as z.infer<typeof RunLiveBenchmarkSchema>;
+    const result = await runLiveBenchmarkSuite(body);
+    res.status(201).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── Remote Server Authentication & Token Rotation ───
+
+router.get('/auth/status', (req, res) => {
+  res.json(getRemoteAuthStatus(req));
+});
+
+const AuthLoginSchema = z.object({
+  token: z.string().trim().min(1).max(512),
+});
+
+router.post('/auth/login', validate(AuthLoginSchema), (req, res) => {
+  const body = req.body as z.infer<typeof AuthLoginSchema>;
+  const resolved = resolveActiveApiToken();
+  if (!resolved.enabled) {
+    res.json({ ok: true, authenticated: true });
+    return;
+  }
+  if (!resolved.token || !verifyTokenConstantTime(body.token, resolved.token)) {
+    throw new AppError(401, 'Invalid API token');
+  }
+  setAuthSessionCookie(req, res, body.token);
+  res.json({ ok: true, authenticated: true });
+});
+
+router.post('/auth/logout', (_req, res) => {
+  clearAuthSessionCookie(res);
+  res.json({ ok: true });
+});
+
+router.post('/autonomy/auth/rotate-token', (req, res) => {
+  const { token } = rotateRemoteApiToken();
+  // Immediately authenticate the operator's current browser session with the new token
+  setAuthSessionCookie(req, res, token);
+  res.status(201).json({
+    token,
+    message: 'New API token generated and remote auth enabled. Copy it now — it will not be shown again.',
+  });
+});
+
+router.post('/autonomy/auth/disable', (_req, res) => {
+  const result = disableRemoteAuth();
+  if (!result.disabled && result.envTokenActive) {
+    throw new AppError(409, 'Remote auth is enforced by AGENTFLOW_API_TOKEN environment variable');
+  }
+  if (!result.disabled && result.boundNonLoopback) {
+    throw new AppError(409, 'Cannot disable remote auth while server is bound to a non-loopback address');
+  }
+  res.json(result);
+});
 
 export default router;

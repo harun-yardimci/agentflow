@@ -5,6 +5,7 @@ import { eventBus } from '../engine/event-bus.js';
 import { upsertBlackboardEntry } from '../engine/director-service.js';
 import { startPipeline } from '../engine/pipeline-runner.js';
 import { bootstrapFactoryProject } from './project-bootstrap-service.js';
+import { handleGitHubPrFeedbackEvent } from './pr-feedback-service.js';
 
 export interface WebhookDeliveryRecord {
   id: string;
@@ -157,14 +158,33 @@ export function handleGitHubWebhook(input: {
 }): { delivery: WebhookDeliveryRecord; pipelineId: string | null } {
   const db = getDb();
 
-  // Deduplicate repeated GitHub deliveries
+  // Deduplicate repeated GitHub deliveries (scoped to source = 'github')
   if (input.deliveryId) {
     const existing = db
-      .prepare('SELECT * FROM webhook_deliveries WHERE delivery_id = ? LIMIT 1')
+      .prepare("SELECT * FROM webhook_deliveries WHERE source = 'github' AND delivery_id = ? LIMIT 1")
       .get(input.deliveryId) as DeliveryRow | undefined;
     if (existing) {
       return { delivery: toDelivery(existing), pipelineId: existing.pipeline_id ?? null };
     }
+  }
+
+  // AgentFlow 3.0: Route PR Review, inline review comments, and CI check/workflow failures to PR feedback loop
+  if (['pull_request_review', 'pull_request_review_comment', 'check_run', 'workflow_run'].includes(input.eventType)) {
+    const prRes = handleGitHubPrFeedbackEvent({
+      eventType: input.eventType,
+      payload: input.payload as Record<string, unknown>,
+      autoStartOverride: input.autoStartOverride,
+    });
+    const delivery = recordDelivery({
+      source: 'github',
+      eventType: input.eventType,
+      deliveryId: input.deliveryId,
+      externalRef: input.payload.repository?.full_name ?? '',
+      pipelineId: prRes.pipelineId,
+      status: prRes.handled ? 'processed' : 'ignored',
+      summary: prRes.summary,
+    });
+    return { delivery, pipelineId: prRes.pipelineId };
   }
 
   if (input.eventType !== 'issues') {
@@ -179,13 +199,15 @@ export function handleGitHubWebhook(input: {
     return { delivery, pipelineId: null };
   }
 
-  const action = input.payload.action ?? '';
-  const issue = input.payload.issue;
-  const repoFull = input.payload.repository?.full_name ?? 'unknown/repo';
-  const issueNum = issue?.number ?? 0;
+  const action = typeof input.payload.action === 'string' ? input.payload.action : '';
+  const issue = input.payload.issue && typeof input.payload.issue === 'object' ? input.payload.issue : undefined;
+  const issueTitle = typeof issue?.title === 'string' ? issue.title.trim() : '';
+  const issueBody = typeof issue?.body === 'string' ? issue.body : '';
+  const repoFull = typeof input.payload.repository?.full_name === 'string' ? input.payload.repository.full_name : 'unknown/repo';
+  const issueNum = typeof issue?.number === 'number' ? issue.number : 0;
   const externalRef = `${repoFull}#${issueNum}`;
 
-  if (!issue || !issue.title || (action !== 'opened' && action !== 'labeled')) {
+  if (!issue || !issueTitle || (action !== 'opened' && action !== 'labeled')) {
     const delivery = recordDelivery({
       source: 'github',
       eventType: `issues.${action || 'unknown'}`,
@@ -198,9 +220,10 @@ export function handleGitHubWebhook(input: {
   }
 
   const triggerLabel = (readSetting('webhook_github_label') ?? 'agentflow').trim().toLowerCase();
-  const labels = (issue.labels ?? []).map((l) =>
-    (typeof l === 'string' ? l : l.name ?? '').trim().toLowerCase(),
-  );
+  const rawLabels = Array.isArray(issue.labels) ? issue.labels : [];
+  const labels = rawLabels
+    .map((l) => (typeof l === 'string' ? l : (l && typeof l === 'object' && typeof l.name === 'string' ? l.name : '')).trim().toLowerCase())
+    .filter(Boolean);
 
   if (triggerLabel && !labels.includes(triggerLabel)) {
     const delivery = recordDelivery({
@@ -215,25 +238,25 @@ export function handleGitHubWebhook(input: {
   }
 
   const intent = [
-    `GitHub Issue ${externalRef}: ${issue.title}`,
-    issue.html_url ? `Source: ${issue.html_url}` : '',
+    `GitHub Issue ${externalRef}: ${issueTitle}`,
+    typeof issue.html_url === 'string' && issue.html_url ? `Source: ${issue.html_url}` : '',
     '',
-    (issue.body ?? '').trim(),
+    issueBody.trim(),
   ]
     .filter(Boolean)
     .join('\n');
 
-  const blueprintId = inferBlueprintForText(`${issue.title} ${issue.body ?? ''} ${labels.join(' ')}`);
+  const blueprintId = inferBlueprintForText(`${issueTitle} ${issueBody} ${labels.join(' ')}`);
   const targetWorkingDir = readSetting('webhook_target_dir')?.trim() || undefined;
   const autoStart = input.autoStartOverride ?? (readSetting('webhook_auto_start') !== 'false');
   const uniqueSlug = !targetWorkingDir
-    ? `gh-${(input.payload.repository?.name ?? 'repo').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24)}-${issueNum}-${Date.now().toString(36)}`
+    ? `gh-${(typeof input.payload.repository?.name === 'string' ? input.payload.repository.name : 'repo').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24)}-${issueNum}-${Date.now().toString(36)}`
     : undefined;
 
   let boot: ReturnType<typeof bootstrapFactoryProject>;
   try {
     boot = bootstrapFactoryProject({
-      name: `${input.payload.repository?.name ?? 'GH'} #${issueNum}: ${issue.title.slice(0, 64)}`,
+      name: `${typeof input.payload.repository?.name === 'string' ? input.payload.repository.name : 'GH'} #${issueNum}: ${issueTitle.slice(0, 64)}`,
       intent,
       blueprintId,
       createNew: !targetWorkingDir,
@@ -308,7 +331,7 @@ export function handleGenericWebhook(input: {
   blueprintId?: string;
   workingDir?: string;
   autoStart?: boolean;
-}): { delivery: WebhookDeliveryRecord; pipelineId: string } {
+}): { delivery: WebhookDeliveryRecord; pipelineId: string | null } {
   if (!input.name.trim() || !input.intent.trim()) {
     throw new AppError(400, 'Webhook trigger requires non-empty name and intent');
   }
@@ -319,8 +342,8 @@ export function handleGenericWebhook(input: {
     const existing = db
       .prepare('SELECT * FROM webhook_deliveries WHERE source = ? AND delivery_id = ? LIMIT 1')
       .get(source, input.deliveryId) as DeliveryRow | undefined;
-    if (existing && existing.pipeline_id) {
-      return { delivery: toDelivery(existing), pipelineId: existing.pipeline_id };
+    if (existing) {
+      return { delivery: toDelivery(existing), pipelineId: existing.pipeline_id ?? null };
     }
   }
 

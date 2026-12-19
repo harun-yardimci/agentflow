@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { existsSync, createReadStream } from 'fs';
 import multer from 'multer';
+import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { CreateTaskSchema, UpdateTaskSchema, MoveTaskSchema } from '../types/api.js';
 import * as taskService from '../services/task-service.js';
 import * as attachmentService from '../services/attachment-service.js';
-import { resumeTask } from '../engine/pipeline-runner.js';
+import { getTaskLiveDiff, resumeTask, steerTaskMidRun } from '../engine/pipeline-runner.js';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
 
@@ -77,6 +78,25 @@ router.post('/tasks/:id/approve', (req, res) => {
 // Reject a task
 router.post('/tasks/:id/reject', (req, res) => {
   res.json(taskService.rejectTask(getParam(req.params.id)));
+});
+
+// AgentFlow 3.0: Live worktree git diff while task is running (or completed/blocked)
+router.get('/tasks/:id/live-diff', async (req, res, next) => {
+  try {
+    res.json(await getTaskLiveDiff(getParam(req.params.id)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+const SteerTaskSchema = z.object({
+  directive: z.string().trim().min(1).max(6000),
+});
+
+// AgentFlow 3.0: Mid-run Interrupt & Steer an active task on its existing worktree/session
+router.post('/tasks/:id/steer', validate(SteerTaskSchema), (req, res) => {
+  const body = req.body as z.infer<typeof SteerTaskSchema>;
+  res.json(steerTaskMidRun(getParam(req.params.id), body.directive));
 });
 
 // ─── Task Attachment Routes ───

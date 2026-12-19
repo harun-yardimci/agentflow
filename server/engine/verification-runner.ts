@@ -7,6 +7,7 @@ import { checkCommand } from '../safety/index.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { eventBus } from './event-bus.js';
 import { fetchLoopbackSafely, runBrowserQaGate, saveGateArtifact } from './browser-qa-runner.js';
+import { isAutoWorktreeQaSpec, runWorktreeE2eQa } from './worktree-e2e-runner.js';
 import { getDockerSandboxStatus, runCommandInDockerSandbox } from '../executor/docker-sandbox.js';
 
 export type GateType = 'command' | 'git_clean_commit' | 'artifact_exists' | 'http_health' | 'browser_qa';
@@ -588,11 +589,18 @@ export async function runPipelineFinalGates(
     } else if (gate.gateType === 'http_health') {
       outcome = await runHttpHealthGate(gate.command, gate.timeoutMs);
     } else if (gate.gateType === 'browser_qa') {
-      outcome = await runBrowserQaGate({
-        urlSpec: gate.command,
-        pipelineId,
-        timeoutMs: gate.timeoutMs,
-      });
+      outcome = isAutoWorktreeQaSpec(gate.command)
+        ? await runWorktreeE2eQa({
+            pipelineId,
+            workingDir,
+            commandSpec: gate.command,
+            timeoutMs: gate.timeoutMs,
+          })
+        : await runBrowserQaGate({
+            urlSpec: gate.command,
+            pipelineId,
+            timeoutMs: gate.timeoutMs,
+          });
     } else {
       outcome = await runCommandGate(gate.command, workingDir, gate.timeoutMs);
     }
@@ -683,11 +691,18 @@ export async function runVerificationGatesForTask(options: {
     } else if (gate.gateType === 'http_health') {
       outcome = await runHttpHealthGate(gate.command, gate.timeoutMs);
     } else if (gate.gateType === 'browser_qa') {
-      outcome = await runBrowserQaGate({
-        urlSpec: gate.command,
-        pipelineId: options.pipelineId,
-        timeoutMs: gate.timeoutMs,
-      });
+      outcome = isAutoWorktreeQaSpec(gate.command)
+        ? await runWorktreeE2eQa({
+            pipelineId: options.pipelineId,
+            workingDir: options.workingDir,
+            commandSpec: gate.command,
+            timeoutMs: gate.timeoutMs,
+          })
+        : await runBrowserQaGate({
+            urlSpec: gate.command,
+            pipelineId: options.pipelineId,
+            timeoutMs: gate.timeoutMs,
+          });
     } else {
       outcome = await runCommandGate(gate.command, options.workingDir, gate.timeoutMs);
     }

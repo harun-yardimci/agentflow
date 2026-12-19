@@ -39,7 +39,7 @@ const SafeGitBranchSchema = z
   .string()
   .max(200)
   .refine(
-    (v) => v === '' || (!v.trim().startsWith('-') && !v.includes('..') && !v.includes('@{') && !/[\s~^:?*[\]\\]/.test(v)),
+    (v) => v === '' || (!v.trim().startsWith('-') && !v.trim().startsWith('+') && !v.includes('..') && !v.includes('@{') && !/[\s~^:?*[\]\\]/.test(v)),
     'Invalid git branch name',
   );
 
