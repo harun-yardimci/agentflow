@@ -45,6 +45,7 @@ describe('task attachment api helpers', () => {
     expect(attachments).toHaveLength(1);
     expect(attachments[0]?.originalName).toBe('spec.txt');
     expect(globalThis.fetch).toHaveBeenCalledWith('/api/tasks/task-1/attachments', {
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
     });
   });
@@ -160,6 +161,7 @@ describe('task attachment api helpers', () => {
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/tasks/task-1/attachments/att-4',
       {
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         method: 'DELETE',
       },
