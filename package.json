@@ -1,7 +1,7 @@
 {
   "name": "@argustech/agentflow",
-  "version": "2.0.0",
-  "description": "Autonomous AI project generation factory — multi-agent orchestration for Claude, Codex, Gemini, and Antigravity CLIs with hard verification gates, self-healing loops, auto-merge train, Spatial Glass HUD, and MCP server",
+  "version": "3.0.0",
+  "description": "Autonomous AI project generation factory — crash-resilient multi-agent orchestration for Claude, Codex, Gemini, and Antigravity CLIs with Obsidian Energy Reactor HUD, AST Repo-Map, dynamic wave re-planning, live stream guardrails, Docker sandboxing, E2E QA, PR feedback loops, and MCP server",
   "type": "module",
   "bin": {
     "agentflow": "bin/cli.js"
@@ -10,6 +10,7 @@
     "bin/",
     "dist/",
     "dist-server/",
+    "docker/",
     "NOTICE"
   ],
   "scripts": {
@@ -23,6 +24,7 @@
     "start": "node bin/cli.js",
     "lint": "eslint . && npm run typecheck",
     "preview": "vite preview",
+    "sandbox:build": "docker build -f docker/Dockerfile.sandbox -t agentflow-sandbox:3.0 .",
     "mcp": "tsx mcp/index.ts",
     "prepack": "npm run build",
     "test": "vitest run",

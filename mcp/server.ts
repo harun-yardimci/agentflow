@@ -19,6 +19,22 @@ import { listTaskGateRuns } from '../server/engine/verification-runner.js';
 import { createPlaybook, listPlaybooks } from '../server/services/playbook-service.js';
 import { forkTaskFromCheckpoint, listTaskCheckpoints } from '../server/services/checkpoint-service.js';
 import { getDockerSandboxStatus } from '../server/executor/docker-sandbox.js';
+import { getDurableQueueStatus } from '../server/engine/durable-queue.js';
+import { generateRepoMap } from '../server/services/repo-map-service.js';
+import { runWaveDynamicReplan } from '../server/engine/dynamic-replanner.js';
+import { getFactoryEvalScorecard, runFactoryEvalSuite } from '../server/services/eval-service.js';
+import { syncPrFeedbackViaGh } from '../server/services/pr-feedback-service.js';
+import { provisionGitHubRepository } from '../server/services/github-delivery-service.js';
+import { resolveActiveApiToken } from '../server/middleware/auth-middleware.js';
+
+function buildInternalApiHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const active = resolveActiveApiToken();
+  if (active.enabled && active.token) {
+    headers.Authorization = `Bearer ${active.token}`;
+  }
+  return headers;
+}
 
 // Resolve API port: env override > persisted app port + 1 in dev.
 function resolveApiPort(): number {
@@ -32,7 +48,7 @@ const API_BASE = `http://127.0.0.1:${resolveApiPort()}/api`;
 export function createMcpServer(): McpServer {
   const server = new McpServer({
     name: 'agentflow',
-    version: '2.0.0',
+    version: '3.0.0',
   });
 
   // ─── Pipeline Tools ───
@@ -282,7 +298,7 @@ export function createMcpServer(): McpServer {
         // Call backend API so the worker pool picks up tasks
         const res = await fetch(`${API_BASE}/execution/${pipelineId}/run`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildInternalApiHeaders(),
         });
 
         if (!res.ok) {
@@ -797,7 +813,7 @@ export function createMcpServer(): McpServer {
         // Proxy to running HTTP backend so workerPool, SSE clients, and active tasks stay in sync
         const res = await fetch(`${API_BASE}/factory/${encodeURIComponent(pipelineId)}/directive`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildInternalApiHeaders(),
           body: JSON.stringify({ directive, autoStart }),
         });
         if (res.ok) {
@@ -812,11 +828,11 @@ export function createMcpServer(): McpServer {
       } catch {
         // Fallback to direct DB handling only if backend HTTP server is not running
         const trimmedLower = directive.trim().toLowerCase();
-        if (/^(pause|stop|halt|duraklat|durdur|resume|start|run|continue|devam(?:\s+et)?|baslat|başlat)\b/.test(trimmedLower)) {
+        if (/^(pause|stop|halt|duraklat|durdur|resume|start|run|continue|devam(?:\s+et)?|baslat|başlat|steer|yönlendir|yonlendir)\b/.test(trimmedLower)) {
           return {
             content: [{
               type: 'text',
-              text: 'Error: AgentFlow backend server is offline — start the AgentFlow server to execute live pause/resume directives.',
+              text: 'Error: AgentFlow backend server is offline — start the AgentFlow server to execute live pause/resume/steer directives.',
             }],
             isError: true,
           };
@@ -906,6 +922,183 @@ export function createMcpServer(): McpServer {
       try {
         const status = await getDockerSandboxStatus();
         return { content: [{ type: 'text', text: JSON.stringify(status, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  // ─── AgentFlow 3.0 Durable Queue, Repo-Map, Dynamic Re-Planner, PR Loop & Evals ───
+
+  server.tool(
+    'get_durable_queue_status',
+    'Inspect SQLite Durable Execution Queue counts, active worker leases, and stale lease status',
+    {},
+    async () => {
+      try {
+        return { content: [{ type: 'text', text: JSON.stringify(getDurableQueueStatus(), null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'get_repo_map',
+    'Generate or inspect the live AST/Symbol Repo-Map (.agentflow/REPO_MAP.md) for a factory workspace',
+    {
+      pipelineId: z.string().describe('Pipeline / Factory ID'),
+      writeFile: z.boolean().optional().default(true).describe('Also write .agentflow/REPO_MAP.md into the workspace'),
+    },
+    async ({ pipelineId, writeFile }) => {
+      try {
+        const db = getDb();
+        const row = db.prepare('SELECT working_dir FROM pipelines WHERE id = ?').get(pipelineId) as { working_dir: string } | undefined;
+        if (!row) {
+          return { content: [{ type: 'text', text: `Error: Pipeline not found: ${pipelineId}` }], isError: true };
+        }
+        const map = generateRepoMap(row.working_dir, { forceRefresh: true, writeFile });
+        return { content: [{ type: 'text', text: JSON.stringify({ fileCount: map.fileCount, symbolCount: map.symbolCount, routeCount: map.routeCount, gitHead: map.gitHead, markdown: map.markdown }, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'trigger_dynamic_replan',
+    'Run the AgentFlow 3.0 Dynamic Wave Re-Planner to update remaining queued tasks using live Repo-Map & git activity',
+    {
+      pipelineId: z.string().describe('Pipeline / Factory ID'),
+      completedStage: z.number().int().min(0).default(0).describe('Completed wave/stage index'),
+      skipLlm: z.boolean().optional().default(false).describe('Use fast deterministic heuristic sync without calling an LLM'),
+    },
+    async ({ pipelineId, completedStage, skipLlm }) => {
+      try {
+        // Proxy through live HTTP server so WorkerPool, replanInFlight lock, and SSE stay in sync
+        try {
+          const httpRes = await fetch(`${API_BASE}/factory/${encodeURIComponent(pipelineId)}/replan`, {
+            method: 'POST',
+            headers: buildInternalApiHeaders(),
+            body: JSON.stringify({ completedStage, force: true, skipLlm }),
+          });
+          if (httpRes.ok) {
+            const payload = await httpRes.json();
+            return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+          }
+          const errBody = await httpRes.json().catch(() => ({ error: httpRes.statusText }));
+          return { content: [{ type: 'text', text: `Error: ${(errBody as { error?: string }).error ?? `HTTP ${httpRes.status}`}` }], isError: true };
+        } catch {
+          // Offline fallback when backend server is not running
+          const res = await runWaveDynamicReplan({ pipelineId, completedStage, force: true, skipLlm, autoStart: false });
+          return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+        }
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'get_eval_scorecard',
+    'Retrieve empirical pass@1 model performance stats, blueprint KPIs, and optionally run the core Eval Harness',
+    {
+      runSuite: z.boolean().optional().default(false).describe('Run the deterministic core autonomy eval suite before returning the scorecard'),
+    },
+    async ({ runSuite }) => {
+      try {
+        if (runSuite) {
+          runFactoryEvalSuite('autonomy-v30-core');
+        }
+        const card = getFactoryEvalScorecard(30);
+        return { content: [{ type: 'text', text: JSON.stringify(card, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'sync_pr_feedback',
+    'Pull GitHub PR review comments and failing CI checks via gh CLI and spawn a fixer task on the PR branch',
+    {
+      pipelineId: z.string().describe('Pipeline / Factory ID'),
+      autoStart: z.boolean().optional().default(false).describe('Automatically enqueue the spawned fixer task'),
+    },
+    async ({ pipelineId, autoStart }) => {
+      try {
+        // Proxy through live HTTP server so spawned fixer tasks execute on the live WorkerPool
+        try {
+          const httpRes = await fetch(`${API_BASE}/factory/${encodeURIComponent(pipelineId)}/sync-pr-feedback`, {
+            method: 'POST',
+            headers: buildInternalApiHeaders(),
+            body: JSON.stringify({ autoStart }),
+          });
+          if (httpRes.ok) {
+            const payload = await httpRes.json();
+            return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+          }
+          const errBody = await httpRes.json().catch(() => ({ error: httpRes.statusText }));
+          return { content: [{ type: 'text', text: `Error: ${(errBody as { error?: string }).error ?? `HTTP ${httpRes.status}`}` }], isError: true };
+        } catch {
+          // Offline fallback when backend server is not running (never spawn background workers in stdio)
+          const res = await syncPrFeedbackViaGh(pipelineId, { autoStart: false });
+          return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+        }
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'steer_task',
+    'Interrupt an active task cleanly mid-run and resume it on its existing worktree with a new steering directive',
+    {
+      taskId: z.string().describe('Task ID to steer'),
+      directive: z.string().min(1).describe('New high-priority steering instruction for the agent'),
+    },
+    async ({ taskId, directive }) => {
+      try {
+        try {
+          const httpRes = await fetch(`${API_BASE}/tasks/${encodeURIComponent(taskId)}/steer`, {
+            method: 'POST',
+            headers: buildInternalApiHeaders(),
+            body: JSON.stringify({ directive }),
+          });
+          if (httpRes.ok) {
+            return { content: [{ type: 'text', text: JSON.stringify(await httpRes.json(), null, 2) }] };
+          }
+          const errBody = await httpRes.json().catch(() => ({ error: httpRes.statusText }));
+          return { content: [{ type: 'text', text: `Error: ${(errBody as { error?: string }).error ?? `HTTP ${httpRes.status}`}` }], isError: true };
+        } catch {
+          return {
+            content: [{
+              type: 'text',
+              text: 'Error: AgentFlow backend server is unreachable — live mid-run steering requires the running backend worker pool.',
+            }],
+            isError: true,
+          };
+        }
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'provision_github_repo',
+    'Create a GitHub repository via gh CLI, ensure .github/workflows/ci.yml exists, and push the initial factory branch',
+    {
+      pipelineId: z.string().describe('Pipeline / Factory ID'),
+      repoName: z.string().optional().describe('Optional repository name (defaults to workspace folder name)'),
+      visibility: z.enum(['private', 'public']).optional().default('private').describe('Repository visibility'),
+      pushInitial: z.boolean().optional().default(true).describe('Push initial branch immediately'),
+    },
+    async ({ pipelineId, repoName, visibility, pushInitial }) => {
+      try {
+        const res = await provisionGitHubRepository(pipelineId, { repoName, visibility, ensureCi: true, pushInitial });
+        return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
       } catch (err) {
         return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
       }

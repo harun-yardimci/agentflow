@@ -64,9 +64,12 @@ function printHelp() {
     agentflow --version    Show version
 
   Environment:
-    PORT                   Server port (default: 3100)
-    AGENTFLOW_PORT         App port hint for MCP clients
-    AGENTFLOW_DB_PATH      Optional override for the SQLite DB path
+    PORT                      Server port (default: 3100)
+    AGENTFLOW_HOST            Bind host (default: 127.0.0.1; 0.0.0.0 requires auth token)
+    AGENTFLOW_API_TOKEN       Bearer/session API token for remote VPS/LAN access
+    AGENTFLOW_ALLOWED_ORIGINS Comma-separated CORS origins for remote HTTPS access
+    AGENTFLOW_PORT            App port hint for MCP clients
+    AGENTFLOW_DB_PATH         Optional override for the SQLite DB path
 
   MCP Configuration:
     Claude Code:   claude mcp add agentflow --env AGENTFLOW_PORT=3100 -- npx @argustech/agentflow mcp

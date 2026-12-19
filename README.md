@@ -1,60 +1,62 @@
-# AgentFlow
+# AgentFlow 3.0
 
 [![npm version](https://img.shields.io/npm/v/@argustech/agentflow.svg?label=npm&color=D97706)](https://www.npmjs.com/package/@argustech/agentflow)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/harun-yardimci/agentflow/actions/workflows/ci.yml/badge.svg)](https://github.com/harun-yardimci/agentflow/actions/workflows/ci.yml)
 [![Node.js Version](https://img.shields.io/node/v/@argustech/agentflow.svg)](https://nodejs.org)
 
-Pipeline-based orchestration for AI coding agents. Build multi-step task
-graphs, run them with Claude Code, Codex, Gemini, or Antigravity CLI, and monitor the
-whole workflow from a visual dashboard or over MCP.
+**Autonomous AI Project Generation Factory.** AgentFlow 3.0 orchestrates parallel teams of CLI coding agents (Claude Code, Codex CLI, Gemini CLI, and Antigravity CLI) through frozen specification contracts, hard verification gates, self-healing loops, crash-resilient durable execution, live AST dependency graphs, Docker sandboxing, and closed-loop GitHub PR automation — monitored from the **Obsidian Energy Reactor HUD** or programmatically over **MCP**.
 
-![AgentFlow pipeline board — five stages running across Claude, Codex, and Gemini side-by-side, each task in its own git worktree](docs/images/hero-pipeline-board.png)
-
-## Run it
+## Run It
 
 ```bash
 npx @argustech/agentflow
 ```
 
-Open [http://localhost:3100](http://localhost:3100). No install, no config — `npx` pulls the package, builds the runtime, starts the dashboard on port 3100.
+Open [http://localhost:3100](http://localhost:3100). No external broker or cloud lock-in — SQLite persistence, git worktrees, and the full dashboard start on port `3100`.
 
-You'll also need at least one supported AI CLI on your machine (see [Supported Agent CLIs](#supported-agent-clis) below).
+## What's New in AgentFlow 3.0
 
-## Highlights
+### Autonomous Engine & Reliability
+- **SQLite Durable Execution Queue:** Worker leases, periodic heartbeats, live stale-lease watchdog, and automatic crash/restart recovery preserving existing git worktrees and CLI sessions.
+- **Cross-Provider Auto-Failover & Adaptive Model Router:** Complexity + budget-aware model tiering (`fast` / `balanced` / `deep`), empirical `pass@1` telemetry tracking, provider cooldown isolation, and automatic cross-provider failover on rate-limits, auth expiry, or terminal errors.
+- **Wave-End Dynamic Re-Planner:** After each stage completes, inspects actual git diffs, `.agentflow/REPO_MAP.md`, and Blackboard entries to refine, add, or cancel remaining queued tasks before the next wave starts.
+- **Conflict-Aware Scheduler & Strict Scope Guard:** Automatically serializes sibling tasks with overlapping `ownedPaths`, audits post-run git diffs against pre-run `HEAD`, and triggers scope self-healing in `strict` mode.
+- **Mid-Run Interrupt & Steer + Live Worktree Diff:** Inspect uncommitted git diffs while an agent is running and interrupt/redirect it cleanly on the same worktree/session without losing valid progress.
 
-- Multi-agent execution for Claude Code, Codex CLI, Gemini CLI, and Antigravity CLI (`agy`)
-- Real-time dashboard for pipeline state, logs, outputs, and git diffs
-- MCP server for programmatic pipeline control from compatible clients
-- Git worktree isolation so tasks can run without stepping on each other
-- Interactive execution for approvals, follow-up questions, and tool access
-- Shared pipeline context with built-in persistence on SQLite
-- Optional Slack and Telegram notifications
+### Code Intelligence, QA & Security
+- **TypeScript AST Repo-Map & Bidirectional Import Graph:** Extracts exact exported signatures, API routes, `imports`, and reverse callers (`importedBy`) into `.agentflow/REPO_MAP.md`, injecting 1-hop caller awareness into task prompts.
+- **BM25 Semantic Retrieval:** Ranks cross-project Playbook lessons and Blackboard entries by semantic relevance.
+- **Live Stream Guardrail Policy Watcher:** Inspects live Claude, Codex, and Gemini `stream-json` tool calls in real time and immediately aborts `block`-severity actions (e.g., `git push --force`, destructive resets, protected secret paths).
+- **Agent-Level Docker Sandbox (`docker/Dockerfile.sandbox`):** Runs coding CLIs inside hardened ephemeral containers (`--cap-drop ALL`, `no-new-privileges`, CPU/RAM/PID limits, allowlisted API key names without argv leakage, safe git worktree mounts). Build locally with `npm run sandbox:build` or directly from **Settings → Autonomy & Guardrails**.
+- **Worktree-Isolated E2E QA, Interactive Flows & Vision Self-Heal:** Boots each worktree on a free loopback port, executes multi-step `SPEC.md` E2E user journeys (`goto`, `fill`, `click`, `assert_url`, `assert_text`) via Playwright (with graceful HTTP fallback), and feeds failure screenshots into Vision Self-Heal prompts.
+- **Remote Server Security:** Optional constant-time Bearer / `HttpOnly` cookie session authentication (`AGENTFLOW_API_TOKEN` or Settings token rotation) and configurable `remote_allowed_origins` for safe VPS/LAN deployment.
+
+### Delivery & Evaluation
+- **Zero-to-Deploy Factory Bootstrap:** Scaffolds new projects with `.agentflow/SPEC.md`, stack-matched `.github/workflows/ci.yml`, and one-click `gh repo create` + Auto-Merge Train + PR creation.
+- **Closed-Loop PR Review & CI Feedback:** Listens to GitHub `pull_request_review`, `pull_request_review_comment`, `check_run`, and `workflow_run` webhooks (or local `gh` sync), spawns bounded fixer tasks, merges back, and pushes fixes to the PR branch.
+- **Factory Eval Harness & Live LLM Benchmark Runner:** Includes a zero-cost deterministic 7-case core autonomy suite plus reproducible isolated git benchmarks (`bench-invoice-calc`, `bench-lru-cache`, `bench-bugfix-race`) to compare real CLI models empirically.
+
+### Obsidian Energy Reactor HUD
+- **Reactor + Flow Graph (DAG):** Live energy-stream workspace with role-aware kinetic cards, one-click Flow Graph view, unified Obsidian modals, and a docked bottom **Logs** console.
+- **4 Focused Modes:** `Reactor`, `Spec & Gates`, `Delivery` (Live Preview + GitHub/Merge Train), and `All Factories` (multi-factory command deck + live SSE stream).
 
 ## Install
 
 ### Requirements
-
 - Node.js `^20.19.0` or `>=22.12.0`
 - Git
-- At least one supported AI CLI installed locally
+- At least one supported AI CLI (`claude`, `codex`, `gemini`, or `agy`)
+- Optional: Docker Desktop / OrbStack (for container sandboxing), `gh` CLI (for GitHub repo/PR automation), Playwright Chromium (`npm i -D playwright && npx playwright install chromium`) for interactive screenshots & E2E flows.
 
-### From npm (recommended)
+### From npm
 
 ```bash
-# One-shot run, no install (slowest start, no global pollution)
 npx @argustech/agentflow
 
-# Global install — provides the `agentflow` command on PATH
+# Or install globally
 npm install -g @argustech/agentflow
-agentflow                  # start the dashboard
-agentflow --help           # see all commands
-```
-
-A specific version pin:
-
-```bash
-npx @argustech/agentflow@1.0.0
+agentflow
 ```
 
 ### From source
@@ -66,169 +68,69 @@ npm install
 npm run dev
 ```
 
-This is the right path if you want to hack on AgentFlow itself, run the
-unbundled dev server with hot reload, or contribute back.
+### Development Commands
 
-### Storage
-
-AgentFlow stores its shared SQLite database at `~/.agentflow/agentflow.db`
-by default. Override with `AGENTFLOW_DB_PATH`. Worktrees, attachments, and
-uploads live under the same directory.
+```bash
+npm run dev           # Frontend + backend with hot reload
+npm run lint          # ESLint + strict client/server TypeScript checks
+npm test              # Full Vitest suite
+npm run build         # Production client + runtime bundle
+npm run sandbox:build # Build hardened CLI Agent Docker Sandbox image
+npm run mcp           # MCP server over stdio
+npm start             # Production server (from source)
+```
 
 ## Supported Agent CLIs
 
-Install at least one of these tools before running pipelines:
-
-- Claude Code: `npm install -g @anthropic-ai/claude-code`
-- Codex CLI: `npm install -g @openai/codex`
-- Gemini CLI: `npm install -g @google/gemini-cli`
-- Antigravity CLI (`agy`): Google's successor to the Gemini CLI — see [antigravity.google](https://antigravity.google). The Gemini CLI stops serving free/Google One tiers on June 18, 2026; `agy` is the migration path.
-
-> **Antigravity note:** `agy` emits plain-text output only (no token/cost metrics). Its `--model` values include a reasoning-effort suffix; AgentFlow presents one entry per Gemini family and executes the highest-effort variant (for example, `gemini-3.7-flash-high`).
-
-## Development Commands
-
-Run from a source checkout (`git clone` + `npm install`). End users of the
-published package don't need any of these — they just `npx @argustech/agentflow`.
-
-```bash
-npm run dev          # frontend + backend with hot reload
-npm run dev:fe       # frontend only
-npm run dev:be       # backend only
-npm run lint         # eslint + typecheck
-npm run typecheck    # typecheck only
-npm test             # vitest run
-npm run build        # production bundle
-npm run mcp          # MCP server over stdio
-npm start            # production server (from source)
-```
+- **Claude Code:** `npm install -g @anthropic-ai/claude-code`
+- **Codex CLI:** `npm install -g @openai/codex`
+- **Gemini CLI:** `npm install -g @google/gemini-cli`
+- **Antigravity CLI (`agy`):** Google's CLI agent runtime
 
 ## MCP Usage
 
-AgentFlow exposes an MCP server so compatible assistants can create and manage
-pipelines programmatically.
-
-Important runtime notes:
-
-- `AGENTFLOW_PORT` is the AgentFlow app port, not the internal dev API port
-- In development, the UI runs on `AGENTFLOW_PORT` and the backend on
-  `AGENTFLOW_PORT + 1`
-- By default, `npm run dev`, `npm start`, and `npm run mcp` share the same DB
-  unless `AGENTFLOW_DB_PATH` is overridden
-
-### Claude Code
-
 ```bash
-# Globally installed
-claude mcp add agentflow --env AGENTFLOW_PORT=3100 -- agentflow mcp
-
-# Or via npx, no install needed
 claude mcp add agentflow --env AGENTFLOW_PORT=3100 -- npx @argustech/agentflow mcp
 ```
 
-### Claude Desktop / Cursor
-
-Add this to your MCP config file:
-
-```json
-{
-  "mcpServers": {
-    "agentflow": {
-      "command": "npx",
-      "args": ["@argustech/agentflow", "mcp"],
-      "env": {
-        "AGENTFLOW_PORT": "3100"
-      }
-    }
-  }
-}
-```
-
-### Available MCP Tools
+### Key MCP Tools
 
 | Tool | Description |
 |------|-------------|
-| `list_pipelines` | List all pipelines with tasks and logs |
-| `get_pipeline` | Get pipeline details by ID |
-| `create_pipeline` | Create a new pipeline with optional tasks |
-| `delete_pipeline` | Delete a pipeline |
-| `add_task` | Add a task to a pipeline |
-| `delete_task` | Delete a task |
-| `approve_task` | Approve a pending task |
-| `reject_task` | Reject a task |
-| `move_task` | Move a task to a different status |
-| `complete_task` | Complete a task and cascade to dependents |
-| `run_pipeline` | Start pipeline execution |
-| `list_agents` | List available agents |
-| `update_agent` | Update agent configuration |
-| `get_logs` | Get pipeline activity logs |
-| `get_pipeline_context` | Read shared pipeline context |
-| `set_pipeline_context` | Write to shared pipeline context |
-| `list_pending_questions` | List pending interactive questions |
-| `respond_to_question` | Respond to an interactive question |
+| `list_pipelines` / `get_pipeline` / `create_pipeline` / `run_pipeline` | Manage and execute factories |
+| `add_task` / `approve_task` / `reject_task` / `move_task` / `complete_task` | Task lifecycle control |
+| `steer_task` | Interrupt an active task cleanly mid-run and resume with a steering directive |
+| `get_durable_queue_status` | Inspect SQLite Durable Execution Queue leases and counts |
+| `get_repo_map` | Generate/read the live AST symbol & dependency Repo-Map |
+| `trigger_dynamic_replan` | Run Wave-End Dynamic Re-Planner against downstream queued tasks |
+| `get_eval_scorecard` | Inspect empirical `pass@1` stats or run the core Eval Harness |
+| `sync_pr_feedback` / `provision_github_repo` | Sync PR review/CI failures or provision a GitHub repo + CI workflow |
+| `send_director_directive` / `list_blackboard` / `upsert_blackboard` | Steer factories and share cross-agent blackboard memory |
+| `list_playbooks` / `create_playbook` / `list_task_checkpoints` / `fork_task_checkpoint` | Episodic playbooks and git checkpoint time-travel |
 
-## Architecture
+## Remote VPS / LAN Configuration
 
-```text
-+------------------+     +-----------------+     +------------------+
-|   React Frontend | --> | Express Backend | <-- |   MCP Server     |
-|   (Vite + TW v4) |     | (REST API)      |     | (stdio / SSE)    |
-+------------------+     +--------+--------+     +--------+---------+
-                                  |                        |
-                           +------+------+                 |
-                           |   SQLite    | <---------------+
-                           +------+------+
-                                  |
-                    +-------------+-------------+
-                    |             |             |
-              +-----------+ +-----------+ +-----------+
-              | Claude CLI| | Codex CLI | | Gemini CLI|
-              +-----------+ +-----------+ +-----------+
+By default AgentFlow binds strictly to `127.0.0.1`. To expose AgentFlow on a LAN or VPS over HTTPS:
+
+```bash
+export AGENTFLOW_HOST=0.0.0.0
+export AGENTFLOW_API_TOKEN="af_live_replace_with_strong_random_secret"
+export AGENTFLOW_ALLOWED_ORIGINS="https://factory.yourdomain.com"
+agentflow
 ```
 
-- Frontend: React 19, TypeScript strict mode, Tailwind CSS v4, Vite 7
-- Backend: Express 5, better-sqlite3, Zod validation
-- MCP: `@modelcontextprotocol/sdk` with stdio and SSE transports
-- Execution: worker pool that spawns CLI processes inside isolated git worktrees
-
-## Configuration
-
-Environment variables are documented in [.env.example](.env.example).
+All `/api/*` and `/mcp/*` routes require `Authorization: Bearer <token>`, `X-AgentFlow-Token`, or an authenticated `HttpOnly` dashboard session cookie (except `/api/health`, `/api/auth/*`, and HMAC-verified `/api/webhooks/*`).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `3100` | AgentFlow app port |
+| `AGENTFLOW_HOST` | `127.0.0.1` | Bind host (`0.0.0.0` requires API token auth) |
+| `AGENTFLOW_API_TOKEN` | — | Static API token (overrides encrypted DB token) |
+| `AGENTFLOW_ALLOWED_ORIGINS` | — | Comma-separated remote CORS origins |
 | `AGENTFLOW_PORT` | `3100` | App port hint for MCP clients |
-| `AGENTFLOW_DB_PATH` | `~/.agentflow/agentflow.db` | Override the shared SQLite DB path |
-| `TELEGRAM_BOT_TOKEN` | — | Telegram notifications |
-| `TELEGRAM_CHAT_ID` | — | Telegram destination chat |
-| `SLACK_WEBHOOK_URL` | — | Slack webhook notifications |
-| `SLACK_BOT_TOKEN` | — | Slack bot notifications |
-| `SLACK_CHANNEL` | — | Slack channel target |
-
-## Project Structure
-
-```text
-src/             Frontend (React components, hooks, context)
-server/          Backend (Express routes, services, execution engine)
-  db/            SQLite schema, connection, seed
-  engine/        Task runner, worker pool, worktree manager
-  executor/      CLI executor, templates, output parser
-  routes/        REST API endpoints
-  services/      Business logic
-  safety/        Output safety checks
-mcp/             MCP server
-bin/             CLI entry point
-tests/           Unit and integration tests
-```
-
-## Community
-
-- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
-- Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-- Security policy: [SECURITY.md](SECURITY.md)
-- Support guidance: [SUPPORT.md](SUPPORT.md)
-- Transfer and publish checklist: [docs/release/repo-transfer-and-publish-checklist.md](docs/release/repo-transfer-and-publish-checklist.md)
+| `AGENTFLOW_DB_PATH` | `~/.agentflow/agentflow.db` | SQLite database path |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Telegram notifications |
+| `SLACK_WEBHOOK_URL` / `SLACK_BOT_TOKEN` / `SLACK_CHANNEL` | — | Slack notifications |
 
 ## License
 
