@@ -2600,7 +2600,10 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
 
       // Complete task and cascade
       const durationStr = `${(result.durationMs / 1000).toFixed(1)}s`;
-      const cascadeResult = completeAndCascade(taskId, cleanOutput, durationStr, effectiveTokens);
+      const isPrFix = task.name.startsWith('PR Review Fix (#') || task.name.startsWith('CI Failure Fix (#');
+      const cascadeResult = completeAndCascade(taskId, cleanOutput, durationStr, effectiveTokens, {
+        awaitFinalDelivery: !isPrFix,
+      });
       refreshTaskUsageMetrics(taskId, db);
 
       // AgentFlow 3.0: Record empirical model outcome (pass@1 vs pass_after_heal) for router & evals
@@ -2778,10 +2781,7 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       // AgentFlow 3.0: When an entire wave/stage completes in autopilot mode, run Dynamic Re-Planner
       // BEFORE enqueuing downstream Stage N+1 cascaded tasks so refined prompts/scopes/cancellations apply first.
       const extraReadyTaskIds: string[] = [];
-      if (
-        !task.name.startsWith('PR Review Fix (#')
-        && !task.name.startsWith('CI Failure Fix (#')
-      ) {
+      if (!isPrFix) {
         try {
           const pipeRow = db
             .prepare('SELECT autonomy_mode FROM pipelines WHERE id = ?')

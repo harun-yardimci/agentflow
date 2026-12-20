@@ -1003,7 +1003,9 @@ function cascadeDependents(
   return { cascaded, skipped };
 }
 
-export function completeAndCascade(taskId: string, output: string, duration: string, tokens: number) {
+export function completeAndCascade(
+  taskId: string, output: string, duration: string, tokens: number, options?: { awaitFinalDelivery?: boolean },
+) {
   const db = getDb();
   const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as TaskRow | undefined;
   if (!existing) throw new AppError(404, 'Task not found');
@@ -1042,7 +1044,7 @@ export function completeAndCascade(taskId: string, output: string, duration: str
     cascaded = result.cascaded;
 
     // 4. Recalc pipeline status
-    recalcPipelineStatus(existing.pipeline_id);
+    recalcPipelineStatus(existing.pipeline_id, options);
   });
 
   run();

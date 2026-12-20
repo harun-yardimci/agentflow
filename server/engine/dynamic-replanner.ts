@@ -587,7 +587,8 @@ async function runWaveDynamicReplanInner(input: {
     const unblockedTaskIds = cancelledTaskIds.length
       ? cascadeAfterSkips(pipeline.id, cancelledTaskIds[0]!)
       : [];
-    recalcPipelineStatus(pipeline.id);
+    // A worker-owned replan may skip the last outstanding task before task:completed.
+    recalcPipelineStatus(pipeline.id, { awaitFinalDelivery: input.autoStart === false });
     return { edges, unblockedTaskIds };
   })();
 

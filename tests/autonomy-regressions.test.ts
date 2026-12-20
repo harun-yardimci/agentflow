@@ -14,7 +14,7 @@ import { claimDurableLease, recoverDurableQueue } from '../server/engine/durable
 import { enforcePipelineBudget } from '../server/engine/budget-guard.js';
 import { captureTaskCheckpoint, rollbackTaskToCheckpoint } from '../server/services/checkpoint-service.js';
 import { getPipeline, recalcPipelineStatus, updatePipeline } from '../server/services/pipeline-service.js';
-import { archiveTask } from '../server/services/task-service.js';
+import { archiveTask, completeAndCascade } from '../server/services/task-service.js';
 import { parseAutonomousPlanJson } from '../server/services/spec-planner-service.js';
 import { parseReplanJson } from '../server/engine/dynamic-replanner.js';
 import { createVerificationGate, runPipelineFinalGates } from '../server/engine/verification-runner.js';
@@ -240,9 +240,66 @@ describe('Planning and autonomous delivery', () => {
     expect(pipeline()).toBe('completed');
   }, 20000);
 
+  it('still verifies delivery when a replan skips the last remaining task', async () => {
+    initRepo();
+    db.exec(`
+      UPDATE pipelines SET autonomy_mode='autopilot';
+      INSERT INTO tasks (id, pipeline_id, name, agent_id, stage, use_worktree)
+      VALUES ('b','p','B','developer',1,0);
+      INSERT INTO task_deps (task_id, depends_on_task_id) VALUES ('b','a');
+    `);
+    vi.spyOn(CLIExecutor.prototype, 'execute').mockImplementation(async ({ prompt }) =>
+      prompt.includes('Dynamic Architect Re-Planner')
+        ? { ...success, output: '{"cancelTaskIds":["b"]}' }
+        : success);
+    startPipeline('p');
+    await idle();
+    expect(state('b')).toMatchObject({ status: 'skipped' });
+    expect(db.prepare("SELECT json_extract(payload, '$.status') FROM events WHERE event_type='pipeline:stage_advanced'").pluck().all())
+      .toEqual(['running']);
+    expect(db.prepare("SELECT COUNT(*) FROM events WHERE event_type='factory:delivered'").pluck().get()).toBe(1);
+    expect(pipeline()).toBe('completed');
+  }, 20000);
+
+  it.each([true, false])('publishes no early completion before final verification (passes: %s)', async (passes) => {
+    initRepo();
+    db.exec(`
+      UPDATE pipelines SET autonomy_mode='autopilot';
+      CREATE TEMP TABLE transitions (status TEXT, delivery TEXT);
+      CREATE TEMP TRIGGER track_status AFTER UPDATE OF status, delivery_status ON pipelines
+      WHEN OLD.status IS NOT NEW.status OR OLD.delivery_status IS NOT NEW.delivery_status
+      BEGIN INSERT INTO transitions VALUES (NEW.status, NEW.delivery_status); END;
+    `);
+    vi.spyOn(CLIExecutor.prototype, 'execute').mockImplementation(async () => {
+      // Only the task workspace contains this uncommitted artifact.
+      writeFileSync(join(dir, 'local.txt'), 'task only');
+      return success;
+    });
+    createVerificationGate({
+      pipelineId: 'p', name: 'artifact', gateType: 'artifact_exists', command: passes ? 'base.txt' : 'local.txt',
+    });
+    const delivered = new Promise<boolean>((resolve) => eventBus.once('factory:delivered', (e) => resolve(e.finalGatesPassed)));
+    startPipeline('p');
+    expect(await delivered).toBe(passes);
+    await idle();
+    expect(state()).toMatchObject({ status: 'completed', verification_status: 'passed' });
+    const transitions = db.prepare('SELECT status, delivery FROM transitions ORDER BY rowid').all();
+    expect(transitions.slice(-2)).toEqual([
+      { status: 'running', delivery: 'verifying' },
+      passes ? { status: 'completed', delivery: null } : { status: 'blocked', delivery: 'failed' },
+    ]);
+    expect(transitions.slice(0, -1)).not.toContainEqual(expect.objectContaining({ status: 'completed' }));
+    expect(db.prepare("SELECT json_extract(payload, '$.status') FROM events WHERE event_type='pipeline:stage_advanced'").pluck().all())
+      .toEqual(['running']);
+    expect(db.prepare("SELECT COUNT(*) FROM events WHERE event_type='pipeline:completed'").pluck().get()).toBe(passes ? 1 : 0);
+  }, 20000);
+
   it('blocks delivery and suppresses the completed notification when a required final gate fails', async () => {
     initRepo();
-    db.exec("UPDATE pipelines SET autonomy_mode='autopilot', status='completed'; UPDATE tasks SET status='completed'");
+    db.exec("UPDATE pipelines SET autonomy_mode='autopilot', status='running'");
+    completeAndCascade('a', 'ok', '1s', 0, { awaitFinalDelivery: true });
+    recalcPipelineStatus('p');
+    expect(pipeline()).toBe('running');
     createVerificationGate({ pipelineId: 'p', name: 'required', gateType: 'artifact_exists', command: 'missing.txt' });
     const delivered = new Promise<boolean>((resolve) => eventBus.once('factory:delivered', (e) => resolve(e.finalGatesPassed)));
     eventBus.emit('task:completed', {

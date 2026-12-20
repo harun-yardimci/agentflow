@@ -986,6 +986,7 @@ export function setupCascadeListener(): void {
             recoveredOutput,
             completedTask.duration ?? '0s',
             completedTask.tokens ?? 0,
+            { awaitFinalDelivery: true },
           );
           db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)')
             .run(
@@ -1086,17 +1087,15 @@ export function setupCascadeListener(): void {
 
     // 3. Re-read fresh pipeline status (Supervisor cascades or conflict fixers may have changed it)
     const freshPipeline = db.prepare(
-      'SELECT id, name, status, autonomy_mode FROM pipelines WHERE id = ?',
-    ).get(data.pipelineId) as { id: string; name: string; status: string; autonomy_mode?: string } | undefined;
+      'SELECT id, name, status, autonomy_mode, delivery_status FROM pipelines WHERE id = ?',
+    ).get(data.pipelineId) as { id: string; name: string; status: string; autonomy_mode: string; delivery_status: string | null } | undefined;
 
-    if (freshPipeline?.status === 'completed') {
-      if (freshPipeline.autonomy_mode === 'autopilot') {
-        scheduleFinalDelivery(freshPipeline.id);
-      } else {
-        eventBus.emit('pipeline:completed', {
-          pipelineId: freshPipeline.id, pipelineName: freshPipeline.name, status: 'completed',
-        });
-      }
+    if (freshPipeline?.status === 'running' && freshPipeline.delivery_status === 'pending') {
+      scheduleFinalDelivery(freshPipeline.id);
+    } else if (freshPipeline?.status === 'completed' && freshPipeline.autonomy_mode !== 'autopilot') {
+      eventBus.emit('pipeline:completed', {
+        pipelineId: freshPipeline.id, pipelineName: freshPipeline.name, status: 'completed',
+      });
     }
   });
 }

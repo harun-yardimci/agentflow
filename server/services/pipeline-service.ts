@@ -555,10 +555,10 @@ export function deletePipeline(id: string) {
   return { deleted: true };
 }
 
-export function recalcPipelineStatus(pipelineId: string) {
+export function recalcPipelineStatus(pipelineId: string, options?: { awaitFinalDelivery?: boolean }) {
   const db = getDb();
-  const current = db.prepare('SELECT status, budget_cap_usd, delivery_status FROM pipelines WHERE id = ?')
-    .get(pipelineId) as { status: string; budget_cap_usd: number | null; delivery_status: string | null } | undefined;
+  const current = db.prepare('SELECT status, autonomy_mode, budget_cap_usd, delivery_status FROM pipelines WHERE id = ?')
+    .get(pipelineId) as { status: string; autonomy_mode: string; budget_cap_usd: number | null; delivery_status: string | null } | undefined;
   if (current?.status === 'paused' && current.budget_cap_usd && current.budget_cap_usd > 0) {
     if (getPipelineBudgetStatus(pipelineId).state === 'exceeded') {
       return;
@@ -567,7 +567,16 @@ export function recalcPipelineStatus(pipelineId: string) {
   const tasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL').all(pipelineId) as TaskRow[];
   const newStatus = computePipelineStatus(tasks);
   // A task-only recalculation cannot certify a delivery. A new wave invalidates the old result.
-  if (newStatus === 'completed' && current?.delivery_status) return;
+  if (newStatus === 'completed') {
+    if (current?.delivery_status) return;
+    // Record the handoff in the same transaction as the last task. Only the
+    // execution cascade starts delivery, not manual edits or PR maintenance.
+    if (options?.awaitFinalDelivery && current?.autonomy_mode === 'autopilot') {
+      db.prepare("UPDATE pipelines SET status = 'running', delivery_status = 'pending' WHERE id = ? AND status != 'paused'")
+        .run(pipelineId);
+      return;
+    }
+  }
   db.prepare('UPDATE pipelines SET status = ?, delivery_status = NULL WHERE id = ?').run(newStatus, pipelineId);
 }
 
