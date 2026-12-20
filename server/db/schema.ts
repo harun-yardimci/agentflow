@@ -1007,6 +1007,7 @@ export function createTables(db: Database.Database): void {
   addColumnSafe('ALTER TABLE pipelines ADD COLUMN budget_cap_usd REAL');
   addColumnSafe('ALTER TABLE pipelines ADD COLUMN blueprint_id TEXT');
   addColumnSafe('ALTER TABLE pipelines ADD COLUMN integration_branch TEXT');
+  addColumnSafe('ALTER TABLE pipelines ADD COLUMN delivery_status TEXT');
   addColumnSafe('ALTER TABLE pipelines ADD COLUMN preview_url TEXT');
   addColumnSafe('ALTER TABLE pipelines ADD COLUMN preview_port INTEGER');
 
@@ -1016,6 +1017,7 @@ export function createTables(db: Database.Database): void {
   addColumnSafe('ALTER TABLE tasks ADD COLUMN max_heal_loops INTEGER NOT NULL DEFAULT 3');
   addColumnSafe("ALTER TABLE tasks ADD COLUMN owned_paths_json TEXT NOT NULL DEFAULT '[]'");
   addColumnSafe('ALTER TABLE tasks ADD COLUMN escalated_from_model TEXT');
+  addColumnSafe('ALTER TABLE tasks ADD COLUMN approval_before_mode TEXT');
 
   // Agents: model escalation & capability profile
   addColumnSafe('ALTER TABLE agents ADD COLUMN escalation_model TEXT');

@@ -149,7 +149,10 @@ export function recordDurableEnqueue(input: {
       INSERT INTO durable_queue (
         id, task_id, pipeline_id, task_name, status, priority,
         attempts, max_attempts, available_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?)
+      ) SELECT ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?
+        WHERE NOT EXISTS (
+          SELECT 1 FROM durable_queue WHERE task_id = ? AND status IN ('pending', 'leased')
+        )
     `).run(
       id,
       input.taskId,
@@ -160,6 +163,7 @@ export function recordDurableEnqueue(input: {
       now,
       now,
       now,
+      input.taskId,
     );
 
     const row = db.prepare('SELECT * FROM durable_queue WHERE id = ?').get(id) as DurableQueueRow | undefined;
@@ -176,6 +180,11 @@ export function claimDurableLease(taskId: string, pipelineId?: string, taskName?
     const db = getDb();
     const now = new Date().toISOString();
     return db.transaction(() => {
+      // Recheck the task under the same write lock as the claim. A peer may
+      // have finished it between the pool's stale check and this transaction.
+      if (!db.prepare("SELECT 1 FROM tasks WHERE id = ? AND status IN ('queued','running') AND archived_at IS NULL").get(taskId)) {
+        return false;
+      }
       const existing = db
         .prepare(
           "SELECT id, status, lease_owner FROM durable_queue WHERE task_id = ? AND status IN ('pending', 'leased') ORDER BY created_at DESC LIMIT 1",
@@ -214,7 +223,7 @@ export function claimDurableLease(taskId: string, pipelineId?: string, taskName?
         }
       }
       return false;
-    })();
+    }).immediate();
   } catch {
     // Non-fatal
     return false;
@@ -255,8 +264,8 @@ export function finishDurableJob(
       SET status = ?,
           last_error = COALESCE(?, last_error),
           updated_at = ?
-      WHERE task_id = ? AND status IN ('pending', 'leased')
-    `).run(status, errorMessage ? errorMessage.slice(0, 1000) : null, now, taskId);
+      WHERE task_id = ? AND (status = 'pending' OR (status = 'leased' AND lease_owner = ?))
+    `).run(status, errorMessage ? errorMessage.slice(0, 1000) : null, now, taskId, LEASE_OWNER);
   } catch {
     // Non-fatal
   }
@@ -271,9 +280,9 @@ export function cancelDurableJobsForPipeline(pipelineId: string): number {
       .prepare(`
         UPDATE durable_queue
         SET status = 'cancelled', updated_at = ?
-        WHERE pipeline_id = ? AND status IN ('pending', 'leased')
+        WHERE pipeline_id = ? AND (status = 'pending' OR (status = 'leased' AND lease_owner = ?))
       `)
-      .run(now, pipelineId);
+      .run(now, pipelineId, LEASE_OWNER);
     return res.changes;
   } catch {
     return 0;
@@ -398,17 +407,23 @@ export function recoverDurableQueue(options?: {
         .run(nextStatus, now, row.id);
     }
 
+    const freshLeaseCheck = db.prepare(`
+      SELECT id FROM durable_queue
+      WHERE task_id = ? AND status = 'leased'
+        AND COALESCE(heartbeat_at, leased_at, updated_at) >= ?
+      LIMIT 1
+    `);
+
     // 1. Reclaim expired durable leases
-    // During startup, leases from previous host/PID are dead and can be reclaimed immediately;
-    // during live watchdog/manual recovery, only reclaim genuinely stale heartbeats so we never
-    // steal an actively heartbeating lease from another concurrent worker.
+    // A different process may still be serving the same database during startup.
+    // Only reclaim a fresh local lease when the OS confirms that the owner exited.
     const staleLeases = (startupMode
       ? db.prepare(`
           SELECT id, task_id, pipeline_id, task_name, attempts, max_attempts, lease_owner
           FROM durable_queue
           WHERE status = 'leased'
-            AND (lease_owner IS NULL OR lease_owner != ? OR COALESCE(heartbeat_at, leased_at, updated_at) < ?)
-        `).all(LEASE_OWNER, cutoffIso)
+            AND (lease_owner IS NULL OR lease_owner LIKE ? OR COALESCE(heartbeat_at, leased_at, updated_at) < ?)
+        `).all(`${os.hostname()}:%`, cutoffIso)
       : db.prepare(`
           SELECT id, task_id, pipeline_id, task_name, attempts, max_attempts, lease_owner
           FROM durable_queue
@@ -427,6 +442,16 @@ export function recoverDurableQueue(options?: {
 
     for (const lease of staleLeases) {
       if (activeSet.has(lease.task_id)) continue;
+      if (startupMode && lease.lease_owner && freshLeaseCheck.get(lease.task_id, cutoffIso)) {
+        const [host, pid] = lease.lease_owner.split(':');
+        if (host !== os.hostname() || !pid || !/^[1-9]\d*$/.test(pid)) continue;
+        try {
+          process.kill(Number(pid), 0);
+          continue;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+        }
+      }
       expiredLeases++;
       if (lease.attempts >= lease.max_attempts) {
         exhaustedTaskIds.add(lease.task_id);
@@ -476,17 +501,9 @@ export function recoverDurableQueue(options?: {
         current_run_id: string | null;
       }>;
 
-    const freshLeaseCheck = db.prepare(`
-      SELECT id FROM durable_queue
-      WHERE task_id = ? AND status = 'leased'
-        AND COALESCE(heartbeat_at, leased_at, updated_at) >= ?
-      LIMIT 1
-    `);
-
     for (const task of orphanTasks) {
       if (activeSet.has(task.id) || exhaustedTaskIds.has(task.id)) continue;
-      // In live mode, do not hijack a task whose lease is still actively heartbeating
-      if (!startupMode && freshLeaseCheck.get(task.id, cutoffIso)) continue;
+      if (freshLeaseCheck.get(task.id, cutoffIso)) continue;
 
       recoveredTasks++;
       affectedPipelines.add(task.pipeline_id);
@@ -527,7 +544,7 @@ export function recoverDurableQueue(options?: {
         recalcPipelineStatus(pid);
       } catch { /* ignore deleted pipeline */ }
     }
-  })();
+  }).immediate();
 
   const shouldAutoResume = options?.autoResume ?? isDurableAutoResumeEnabled();
   const requeuedPipelines: string[] = [];

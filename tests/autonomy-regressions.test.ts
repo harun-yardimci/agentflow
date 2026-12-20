@@ -1,0 +1,294 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createTables } from '../server/db/schema.js';
+import { seedDatabase } from '../server/db/seed.js';
+import { CLIExecutor } from '../server/executor/cli-executor.js';
+import * as sandbox from '../server/executor/docker-sandbox.js';
+import { workerPool } from '../server/engine/worker-pool.js';
+import { eventBus } from '../server/engine/event-bus.js';
+import { claimDurableLease, recoverDurableQueue } from '../server/engine/durable-queue.js';
+import { enforcePipelineBudget } from '../server/engine/budget-guard.js';
+import { captureTaskCheckpoint, rollbackTaskToCheckpoint } from '../server/services/checkpoint-service.js';
+import { getPipeline, recalcPipelineStatus, updatePipeline } from '../server/services/pipeline-service.js';
+import { archiveTask } from '../server/services/task-service.js';
+import { parseAutonomousPlanJson } from '../server/services/spec-planner-service.js';
+import { parseReplanJson } from '../server/engine/dynamic-replanner.js';
+import { createVerificationGate, runPipelineFinalGates } from '../server/engine/verification-runner.js';
+import { stopAllPreviews, stopPreviewServer } from '../server/engine/preview-manager.js';
+import {
+  abortTask, pausePipeline, runAutonomousFinalDelivery, setupCascadeListener, startPipeline, steerTaskMidRun,
+} from '../server/engine/pipeline-runner.js';
+
+let db: Database.Database;
+let dir: string;
+vi.mock('../server/db/connection.js', () => ({ getDb: () => db, getDbPath: () => ':memory:' }));
+
+const success = { output: 'OK', tokens: 2, exitCode: 0, durationMs: 5, stderr: '', artifacts: [] };
+const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' }).toString().trim();
+const state = (id = 'a') => db.prepare('SELECT status, verification_status, approval FROM tasks WHERE id = ?').get(id);
+const pipeline = () => db.prepare('SELECT status FROM pipelines').pluck().get();
+const idle = () => vi.waitFor(() => expect(workerPool.getStatus()).toMatchObject({ running: 0, queued: 0 }), { timeout: 12000 });
+function initRepo() {
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.org');
+  writeFileSync(join(dir, 'base.txt'), 'original');
+  git('add', 'base.txt');
+  git('commit', '-m', 'base');
+}
+function chain() {
+  db.exec(`
+    INSERT INTO tasks (id, pipeline_id, name, agent_id, stage, use_worktree)
+    VALUES ('b','p','B','developer',1,0), ('c','p','C','developer',2,0);
+    INSERT INTO task_deps (task_id, depends_on_task_id) VALUES ('b','a'), ('c','b');
+  `);
+}
+
+setupCascadeListener();
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'af-regression-'));
+  db = new Database(':memory:');
+  createTables(db);
+  seedDatabase(db);
+  db.prepare("INSERT INTO pipelines(id, name, created, working_dir, git_branch) VALUES ('p','Project','now',?,'main')").run(dir);
+  db.exec("INSERT INTO tasks (id, pipeline_id, name, agent_id, use_worktree) VALUES ('a','p','A','developer',0)");
+});
+afterEach(() => {
+  workerPool.abortAll();
+  stopAllPreviews();
+  vi.restoreAllMocks();
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('Workspace and execution boundaries', () => {
+  it('refuses rollback after linked worktree cleanup without touching the primary checkout', () => {
+    initRepo();
+    const wt = join(dir, 'linked');
+    git('worktree', 'add', '-b', 'task/a', wt, 'main');
+    db.prepare('UPDATE tasks SET worktree_path = ?').run(wt);
+    const cp = captureTaskCheckpoint({ pipelineId: 'p', taskId: 'a', label: 'before', workingDir: wt })!;
+    git('worktree', 'remove', wt);
+    db.exec('UPDATE tasks SET worktree_path = NULL');
+    writeFileSync(join(dir, 'base.txt'), 'unsaved');
+    expect(() => rollbackTaskToCheckpoint('a', cp.id)).toThrow(/workspace or branch changed/);
+    expect(readFileSync(join(dir, 'base.txt'), 'utf8')).toBe('unsaved');
+    expect(git('diff', '--cached')).toBe('');
+  });
+
+  it('protects unsaved changes when the original checkpoint is in a shared checkout', () => {
+    initRepo();
+    const cp = captureTaskCheckpoint({ pipelineId: 'p', taskId: 'a', label: 'before', workingDir: dir })!;
+    writeFileSync(join(dir, 'base.txt'), 'unsaved');
+    expect(() => rollbackTaskToCheckpoint('a', cp.id)).toThrow(/uncommitted changes/);
+    expect(readFileSync(join(dir, 'base.txt'), 'utf8')).toBe('unsaved');
+  });
+
+  it('fails closed for unavailable Docker, missing image and invalid agent mounts', async () => {
+    db.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('sandbox_enabled','true'),('agent_sandbox_enabled','true')");
+    const status = { ...sandbox.getSandboxConfig(), available: false, agentImageReady: false, dockerfilePresent: true, dockerVersion: null };
+    const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(status);
+    const input = { workingDir: dir, model: 'claude:sonnet', prompt: 'test', timeoutMs: 1000 };
+    // No external CLI should be reachable even if the guard regresses.
+    vi.stubEnv('PATH', dir);
+    try {
+      await expect(new CLIExecutor().execute(input)).rejects.toThrow(/requires Docker/);
+      createVerificationGate({ pipelineId: 'p', name: 'host marker', gateType: 'command', command: 'echo hello > marker' });
+      const result = await runPipelineFinalGates('p', dir);
+      expect(result.failedGates[0]?.error).toContain('requires Docker');
+      expect(existsSync(join(dir, 'marker'))).toBe(false);
+      check.mockResolvedValue({ ...status, available: true });
+      await expect(new CLIExecutor().execute(input)).rejects.toThrow(/image .* missing/);
+      check.mockResolvedValue({ ...status, available: true, agentImageReady: true });
+      vi.spyOn(sandbox, 'buildAgentContainerArgs').mockImplementation(() => { throw new Error('invalid mount'); });
+      await expect(new CLIExecutor().execute(input)).rejects.toThrow('invalid mount');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('respects a fresh peer lease on startup, dispatch and cancellation', () => {
+    expect(claimDurableLease('a', 'p', 'A')).toBe(true);
+    db.exec("UPDATE durable_queue SET lease_owner = 'peer:123'; UPDATE tasks SET status = 'running'");
+    const report = recoverDurableQueue({ startupMode: true });
+    expect(report).toMatchObject({ expiredLeases: 0, recoveredTasks: 0 });
+    const execute = vi.fn(async () => {});
+    workerPool.enqueue({ taskId: 'a', pipelineId: 'p', taskName: 'A', execute });
+    expect(execute).not.toHaveBeenCalled();
+    expect(workerPool.isActive('a')).toBe(false);
+    workerPool.abort('a');
+    workerPool.abortPipeline('p');
+    expect(db.prepare('SELECT status, lease_owner FROM durable_queue').get()).toEqual({ status: 'leased', lease_owner: 'peer:123' });
+  });
+
+  it('keeps archived run costs in the cap and dashboard', () => {
+    db.exec(`UPDATE pipelines SET budget_cap_usd = 10;
+      UPDATE tasks SET status = 'completed', cost_usd = 11;
+      INSERT INTO execution_runs(id,task_id,started_at,status,cost_usd) VALUES ('r','a','now','completed',11)`);
+    archiveTask('a');
+    expect(enforcePipelineBudget('p')).toMatchObject({ allowed: false, status: { spentUsd: 11 } });
+    expect(getPipeline('p').totalCostUsd).toBe(11);
+  });
+});
+
+describe('Real worker lifecycle with a stub CLI', () => {
+  it.each(['abort', 'pause', 'steer'])('honors %s during verification and discards the old result', async (action) => {
+    chain();
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(success);
+    createVerificationGate({ pipelineId: 'p', taskId: 'a', gateType: 'command', name: 'delay', command: 'sleep 0.2' });
+    const started = new Promise<void>((resolve) => eventBus.once('gate:started', () => resolve()));
+    startPipeline('p');
+    await started;
+    if (action === 'abort') abortTask('a');
+    if (action === 'pause') pausePipeline('p');
+    if (action === 'steer') steerTaskMidRun('a', 'change direction');
+    await idle();
+    if (action === 'steer') {
+      expect(cli.mock.calls[1]?.[0].prompt).toContain('change direction');
+      expect(state('c')).toMatchObject({ status: 'completed' });
+    } else {
+      expect(cli).toHaveBeenCalledTimes(1);
+      expect(state('a')).toMatchObject({ status: action === 'abort' ? 'blocked' : 'queued', verification_status: 'none' });
+      expect(state('b')).toMatchObject({ status: 'queued' });
+      expect(pipeline()).toBe(action === 'abort' ? 'blocked' : 'paused');
+    }
+    expect(db.prepare("SELECT COUNT(*) FROM gate_runs WHERE task_id = 'a'").pluck().get()).toBe(action === 'steer' ? 1 : 0);
+  });
+
+  it.each([true, false])('strict scope checks the original cycle baseline on retry (revert = %s)', async (revert) => {
+    initRepo();
+    db.exec(`UPDATE settings SET value = 'strict' WHERE key = 'scope_enforcement';
+      UPDATE tasks SET owned_paths_json = '["src/"]', max_heal_loops = 1`);
+    let count = 0;
+    vi.spyOn(CLIExecutor.prototype, 'execute').mockImplementation(async () => {
+      count++;
+      if (count === 1 || revert) {
+        writeFileSync(join(dir, 'base.txt'), count === 1 ? 'outside' : 'original');
+        git('commit', '-am', 'edit');
+      }
+      return success;
+    });
+    startPipeline('p');
+    await idle();
+    expect(count).toBe(2);
+    expect(state()).toMatchObject({ status: revert ? 'completed' : 'blocked' });
+  });
+
+  it('holds work already waiting for a worker when the operator enables supervision', async () => {
+    db.exec(`UPDATE pipelines SET autonomy_mode='autopilot';
+      UPDATE settings SET value = '1' WHERE key = 'max_parallel_tasks';
+      INSERT INTO tasks(id,pipeline_id,name,agent_id,use_worktree) VALUES ('b','p','B','developer',0)`);
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(success);
+    startPipeline('p');
+    expect(workerPool.getStatus().queued).toBe(1);
+    updatePipeline('p', { autonomyMode: 'supervised' });
+    await idle();
+    expect(cli).toHaveBeenCalledTimes(1);
+    expect(state('b')).toMatchObject({ status: 'awaiting_approval' });
+  });
+
+  it('applies a switch to supervised to existing tasks and keeps explicit approvals', () => {
+    chain();
+    db.exec("UPDATE pipelines SET autonomy_mode='autopilot'; UPDATE tasks SET approval='manual' WHERE id='c'");
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(success);
+    updatePipeline('p', { autonomyMode: 'supervised' });
+    expect(startPipeline('p')).toMatchObject({ started: [], pending: ['a'] });
+    expect(state('b')).toMatchObject({ approval: 'manual' });
+    expect(cli).not.toHaveBeenCalled();
+    updatePipeline('p', { autonomyMode: 'autopilot' });
+    expect(state('b')).toMatchObject({ approval: 'auto' });
+    expect(state('c')).toMatchObject({ approval: 'manual' });
+  });
+});
+
+describe('Planning and autonomous delivery', () => {
+  it('unwraps structured planner results and rejects error or empty envelopes', () => {
+    const plan = JSON.stringify({ specMarkdown: '# Project', tasks: [{ name: 'A', prompt: 'implement' }] });
+    const replan = JSON.stringify({ summary: 'skip B', cancelTaskIds: ['b'] });
+    for (const wrap of [
+      (result: string) => JSON.stringify({ type: 'result', result }),
+      (response: string) => JSON.stringify({ session_id: 'id', response }),
+      (text: string) => [
+        JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }),
+        JSON.stringify({ type: 'turn.completed' }),
+      ].join('\n'),
+    ]) {
+      expect(parseAutonomousPlanJson(wrap(plan)).tasks[0]?.name).toBe('A');
+      expect(parseReplanJson(wrap(replan))?.cancelTaskIds).toEqual(['b']);
+    }
+    expect(parseReplanJson('{"type":"result"}')).toBeNull();
+    expect(parseReplanJson(JSON.stringify({ type: 'result', result: replan, is_error: true }))).toBeNull();
+  });
+
+  it('dispatches C after a replan skips B in the chain A → B → C', async () => {
+    chain();
+    initRepo();
+    db.exec("UPDATE pipelines SET autonomy_mode = 'autopilot'");
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockImplementation(async ({ prompt }) =>
+      prompt.includes('Dynamic Architect Re-Planner')
+        ? { ...success, output: JSON.stringify({ type: 'result', result: '{"cancelTaskIds":["b"]}' }) }
+        : success);
+    startPipeline('p');
+    await idle();
+    expect(cli).toHaveBeenCalledTimes(3);
+    expect(state('b')).toMatchObject({ status: 'skipped' });
+    expect(state('c')).toMatchObject({ status: 'completed' });
+    expect(pipeline()).toBe('completed');
+  }, 20000);
+
+  it('blocks delivery and suppresses the completed notification when a required final gate fails', async () => {
+    initRepo();
+    db.exec("UPDATE pipelines SET autonomy_mode='autopilot', status='completed'; UPDATE tasks SET status='completed'");
+    createVerificationGate({ pipelineId: 'p', name: 'required', gateType: 'artifact_exists', command: 'missing.txt' });
+    const delivered = new Promise<boolean>((resolve) => eventBus.once('factory:delivered', (e) => resolve(e.finalGatesPassed)));
+    eventBus.emit('task:completed', {
+      pipelineId: 'p', taskId: 'a', taskName: 'A', status: 'completed', output: 'ok', tokens: 0, durationMs: 5,
+    });
+    expect(pipeline()).toBe('running');
+    expect(await delivered).toBe(false);
+    recalcPipelineStatus('p');
+    expect(pipeline()).toBe('blocked');
+    expect(db.prepare("SELECT COUNT(*) FROM events WHERE event_type='pipeline:completed'").pluck().get()).toBe(0);
+    db.exec("UPDATE verification_gates SET command='base.txt'");
+    const retried = new Promise<boolean>((resolve) => eventBus.once('factory:delivered', (e) => resolve(e.finalGatesPassed)));
+    expect(startPipeline('p').started).toEqual([]);
+    expect(await retried).toBe(true);
+    expect(pipeline()).toBe('completed');
+  }, 20000);
+
+  it('does not report success for a missing delivery workspace', async () => {
+    db.exec("UPDATE pipelines SET status='completed', working_dir=working_dir||'/missing'; UPDATE tasks SET status='completed'");
+    const result = await runAutonomousFinalDelivery('p');
+    expect(result.finalGatesPassed).toBe(false);
+    expect(pipeline()).toBe('blocked');
+  });
+
+  it('serves the verified merge commit and releases its worktree when preview stops', async () => {
+    initRepo();
+    git('checkout', '-b', 'task/a');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { preview: 'node preview.cjs' } }));
+    writeFileSync(join(dir, 'preview.cjs'), `
+      require('node:http').createServer((_req,res) => res.end(require('node:fs').readFileSync('built.txt')))
+        .listen(Number(process.env.PORT), '127.0.0.1');
+    `);
+    writeFileSync(join(dir, 'base.txt'), 'integrated');
+    git('add', '-A');
+    git('commit', '-m', 'app');
+    git('checkout', 'main');
+    db.exec("UPDATE pipelines SET status='completed', autonomy_mode='autopilot'; UPDATE tasks SET status='completed'");
+    createVerificationGate({ pipelineId: 'p', name: 'preview exists', gateType: 'artifact_exists', command: 'preview.cjs' });
+    createVerificationGate({ pipelineId: 'p', name: 'build', gateType: 'command', command: 'cp base.txt built.txt' });
+    const result = await runAutonomousFinalDelivery('p');
+    expect(result.previewHealthy).toBe(true);
+    expect(await (await fetch(result.previewUrl!)).text()).toBe('integrated');
+    expect(readFileSync(join(dir, 'base.txt'), 'utf8')).toBe('original');
+    expect(git('worktree', 'list')).toContain('delivery-p');
+    expect(db.prepare("SELECT COUNT(*) FROM events WHERE event_type='pipeline:completed'").pluck().get()).toBe(1);
+    stopPreviewServer('p');
+    expect(git('worktree', 'list')).not.toContain('delivery-p');
+  }, 20000);
+});

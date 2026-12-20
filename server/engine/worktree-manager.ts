@@ -30,7 +30,7 @@ const WORKTREE_DIR = '.agentflow/worktrees';
 const TEMP_WORKTREE_DIR = '.agentflow/temp-worktrees';
 
 /** Check if we're in a git repo */
-function isGitRepo(dir: string): boolean {
+export function isGitRepo(dir: string): boolean {
   try {
     git(['rev-parse', '--is-inside-work-tree'], { cwd: dir });
     return true;

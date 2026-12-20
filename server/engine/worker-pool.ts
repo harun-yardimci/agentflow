@@ -19,6 +19,7 @@ interface RunningJob {
   taskId: string;
   pipelineId: string;
   abortFn: (() => void) | null;
+  controller: AbortController;
   aborted: boolean;
   steering: boolean;
   startedAt: number;
@@ -95,7 +96,7 @@ class WorkerPool {
     // Stale check: task may have been aborted/moved while waiting in queue
     try {
       const db = getDb();
-      const row = db.prepare('SELECT status FROM tasks WHERE id = ?').get(job.taskId) as { status: string } | undefined;
+      const row = db.prepare('SELECT status FROM tasks WHERE id = ? AND archived_at IS NULL').get(job.taskId) as { status: string } | undefined;
       if (!row || !['queued', 'running'].includes(row.status)) {
         finishDurableJob(job.taskId, 'cancelled');
         this.processNext();
@@ -103,7 +104,13 @@ class WorkerPool {
       }
     } catch { /* proceed if DB check fails */ }
 
+    if (!claimDurableLease(job.taskId, job.pipelineId, job.taskName)) {
+      // A peer holds the lease, or the database could not guarantee exclusivity.
+      this.processNext();
+      return;
+    }
     const runningJob: RunningJob = {
+      controller: new AbortController(),
       taskId: job.taskId,
       pipelineId: job.pipelineId,
       abortFn: null,
@@ -113,14 +120,13 @@ class WorkerPool {
     };
 
     this.running.set(job.taskId, runningJob);
-    claimDurableLease(job.taskId, job.pipelineId, job.taskName);
 
     let failedErr: string | undefined;
 
     // Execute async — don't await, let it run in background
     job.execute()
       .catch((err) => {
-        if (this.shuttingDown) return;
+        if (this.shuttingDown || runningJob.aborted || this.running.get(job.taskId) !== runningJob) return;
         failedErr = err instanceof Error ? err.message : String(err);
         console.error(`[WorkerPool] Task ${job.taskId} failed:`, failedErr);
 
@@ -181,6 +187,10 @@ class WorkerPool {
       });
   }
 
+  getRunSignal(taskId: string): AbortSignal | undefined {
+    return this.running.get(taskId)?.controller.signal;
+  }
+
   /** Register an abort function for a running task */
   registerAbort(taskId: string, abortFn: () => void): void {
     const job = this.running.get(taskId);
@@ -204,6 +214,7 @@ class WorkerPool {
     const job = this.running.get(taskId);
     if (job) {
       job.aborted = true;
+      job.controller.abort();
       job.abortFn?.();
       this.running.delete(taskId);
       this.processNext();
@@ -236,6 +247,7 @@ class WorkerPool {
     for (const [taskId, job] of this.running.entries()) {
       if (job.pipelineId === pipelineId) {
         job.aborted = true;
+        job.controller.abort();
         job.abortFn?.();
         this.running.delete(taskId);
         aborted++;
@@ -283,6 +295,7 @@ class WorkerPool {
       return false;
     }
 
+    job.controller.abort();
     job.steering = true;
     job.aborted = true;
     if (nextJob) {
@@ -317,6 +330,7 @@ class WorkerPool {
 
     for (const [taskId, job] of this.running.entries()) {
       job.aborted = true;
+      job.controller.abort();
       job.abortFn?.();
       this.running.delete(taskId);
       aborted++;

@@ -6,6 +6,7 @@ import { AppError } from '../middleware/error-handler.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { getProviderKey } from '../lib/provider-utils.js';
 import { serializeOverlappingTasks } from '../engine/scope-guard.js';
+import { parseCliOutput } from '../executor/output-parser.js';
 import { createExecutor } from '../executor/index.js';
 import { createVerificationGate, listPipelineGates, type GateType } from '../engine/verification-runner.js';
 import { getBlueprint } from './blueprint-service.js';
@@ -496,7 +497,9 @@ export function detectRecommendedGatesFromSnapshot(snapshot: WorkspaceSnapshot):
 
 /** Extract and validate JSON output returned by the Architect planner LLM. */
 export function parseAutonomousPlanJson(raw: string): AutonomousPlanPayload {
-  let jsonStr = raw.trim();
+  const output = parseCliOutput(raw);
+  if (output.isError) throw new Error('Architect CLI reported an error');
+  let jsonStr = output.content.trim();
   const fenceMatch = jsonStr.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fenceMatch) {
     jsonStr = fenceMatch[1]!.trim();

@@ -236,6 +236,7 @@ async function runCommandGate(
   command: string,
   workingDir: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ status: 'passed' | 'failed' | 'timeout'; exitCode: number | null; stdout: string; stderr: string; durationMs: number }> {
   const start = Date.now();
   const safety = checkCommand(command);
@@ -252,11 +253,15 @@ async function runCommandGate(
 
   // AgentFlow 2.2: Run shell gate inside hardened ephemeral Docker container when sandbox is enabled & available
   const sbx = await getDockerSandboxStatus();
+  signal?.throwIfAborted();
   if (sbx.enabled) {
     if (sbx.available) {
-      return runCommandInDockerSandbox(command, workingDir, timeoutMs);
+      return runCommandInDockerSandbox(command, workingDir, timeoutMs, signal);
     }
-    console.warn(`[Sandbox] Docker sandbox enabled but daemon unavailable (${sbx.reason ?? 'offline'}); falling back to host execution.`);
+    return {
+      status: 'failed', exitCode: -1, stdout: '', durationMs: Date.now() - start,
+      stderr: `Verification sandbox requires Docker: ${sbx.reason ?? 'offline'}`,
+    };
   }
 
   return new Promise((resolvePromise) => {
@@ -275,11 +280,15 @@ async function runCommandGate(
     let timedOut = false;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const terminate = () => {
       killProcessGroup(proc.pid, 'SIGTERM');
       killTimer = setTimeout(() => killProcessGroup(proc.pid, 'SIGKILL'), 3000);
       killTimer.unref();
+    };
+    signal?.addEventListener('abort', terminate, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminate();
     }, Math.max(1000, timeoutMs));
 
     const appendCapped = (cur: string, chunk: Buffer): string => {
@@ -296,6 +305,7 @@ async function runCommandGate(
     });
 
     const clearTimers = () => {
+      signal?.removeEventListener('abort', terminate);
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
     };
@@ -634,6 +644,7 @@ export async function runVerificationGatesForTask(options: {
   workingDir: string;
   runId: string | null;
   attemptNumber: number;
+  signal?: AbortSignal;
 }): Promise<VerificationSummary> {
   const db = getDb();
   const gates = resolveGatesForTask(options.pipelineId, options.taskId, options.stage);
@@ -664,6 +675,7 @@ export async function runVerificationGatesForTask(options: {
   const optionalFailed: GateRunRecord[] = [];
 
   for (const gate of gates) {
+    options.signal?.throwIfAborted();
     eventBus.emit('gate:started', {
       taskId: options.taskId,
       pipelineId: options.pipelineId,
@@ -674,6 +686,7 @@ export async function runVerificationGatesForTask(options: {
       gateType: gate.gateType,
     });
 
+    options.signal?.throwIfAborted();
     let outcome: {
       status: 'passed' | 'failed' | 'timeout';
       exitCode: number | null;
@@ -704,9 +717,10 @@ export async function runVerificationGatesForTask(options: {
             timeoutMs: gate.timeoutMs,
           });
     } else {
-      outcome = await runCommandGate(gate.command, options.workingDir, gate.timeoutMs);
+      outcome = await runCommandGate(gate.command, options.workingDir, gate.timeoutMs, options.signal);
     }
 
+    options.signal?.throwIfAborted();
     const recordId = `grun_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const createdAt = new Date().toISOString();
 
@@ -802,6 +816,7 @@ export async function runVerificationGatesForTask(options: {
     }
   }
 
+  options.signal?.throwIfAborted();
   const passed = requiredFailed.length === 0;
   db.prepare('UPDATE tasks SET verification_status = ? WHERE id = ?')
     .run(passed ? 'passed' : 'failed', options.taskId);

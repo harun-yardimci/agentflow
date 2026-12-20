@@ -1,3 +1,4 @@
+import { getPipelineBudgetStatus } from '../engine/budget-guard.js';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
@@ -138,7 +139,7 @@ function formatPipeline(row: PipelineRow, tasks: TaskRow[], deps: { task_id: str
   const taskIds = tasks.map((t) => t.id);
   const tokensByModel = computeTokensByModel(taskIds);
   const totalTokensUsed = Object.values(tokensByModel).reduce((s, v) => s + v, 0);
-  const totalCostUsd = tasks.reduce((sum, task) => sum + (task.cost_usd ?? 0), 0);
+  const totalCostUsd = getPipelineBudgetStatus(row.id).spentUsd;
   const pendingQuestions = computePendingQuestions(taskIds);
   const db = getDb();
 
@@ -470,7 +471,29 @@ export function updatePipeline(id: string, data: {
       .run(data.gitBranch?.trim() || null, id);
   }
   if (data.autonomyMode !== undefined) {
-    db.prepare('UPDATE pipelines SET autonomy_mode = ? WHERE id = ?').run(data.autonomyMode, id);
+    const mode = data.autonomyMode;
+    db.transaction(() => {
+      const changed = db.prepare('UPDATE pipelines SET autonomy_mode = ? WHERE id = ? AND autonomy_mode != ?')
+        .run(mode, id, mode).changes;
+      if (!changed) return;
+      // Restore only approvals previously overridden by a mode switch. Never
+      // promote a manually protected task or dismiss an outstanding approval.
+      db.prepare(`
+        UPDATE tasks SET approval = approval_before_mode, approval_before_mode = NULL
+        WHERE pipeline_id = ? AND status = 'queued' AND approval_before_mode IS NOT NULL
+      `).run(id);
+      if (mode === 'autopilot') return;
+      db.prepare(`
+        UPDATE tasks SET approval_before_mode = approval, approval = 'manual',
+          status = CASE WHEN EXISTS (
+            SELECT 1 FROM durable_queue WHERE task_id = tasks.id AND status = 'pending'
+          ) THEN 'awaiting_approval' ELSE status END
+        WHERE pipeline_id = ? AND status = 'queued' AND approval IN ('auto', 'on_error')
+          AND archived_at IS NULL AND (? = 'supervised' OR stage = (
+            SELECT MAX(stage) FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL
+          ))
+      `).run(id, mode, id);
+    })();
   }
   if (data.budgetCapUsd !== undefined) {
     db.prepare('UPDATE pipelines SET budget_cap_usd = ? WHERE id = ?').run(data.budgetCapUsd, id);
@@ -534,19 +557,18 @@ export function deletePipeline(id: string) {
 
 export function recalcPipelineStatus(pipelineId: string) {
   const db = getDb();
-  const current = db.prepare('SELECT status, budget_cap_usd FROM pipelines WHERE id = ?')
-    .get(pipelineId) as { status: string; budget_cap_usd: number | null } | undefined;
+  const current = db.prepare('SELECT status, budget_cap_usd, delivery_status FROM pipelines WHERE id = ?')
+    .get(pipelineId) as { status: string; budget_cap_usd: number | null; delivery_status: string | null } | undefined;
   if (current?.status === 'paused' && current.budget_cap_usd && current.budget_cap_usd > 0) {
-    const spend = db.prepare(
-      'SELECT COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS total FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL',
-    ).get(pipelineId) as { total: number } | undefined;
-    if ((spend?.total ?? 0) >= current.budget_cap_usd) {
+    if (getPipelineBudgetStatus(pipelineId).state === 'exceeded') {
       return;
     }
   }
   const tasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL').all(pipelineId) as TaskRow[];
   const newStatus = computePipelineStatus(tasks);
-  db.prepare('UPDATE pipelines SET status = ? WHERE id = ?').run(newStatus, pipelineId);
+  // A task-only recalculation cannot certify a delivery. A new wave invalidates the old result.
+  if (newStatus === 'completed' && current?.delivery_status) return;
+  db.prepare('UPDATE pipelines SET status = ?, delivery_status = NULL WHERE id = ?').run(newStatus, pipelineId);
 }
 
 // ─── Stage CRUD ───

@@ -42,7 +42,7 @@ import {
   setCycleStatus,
   upsertConversationMessage,
 } from '../services/task-cycle-service.js';
-import { setMemory } from '../services/memory-service.js';
+import { getMemory, setMemory } from '../services/memory-service.js';
 import {
   distillPlaybookFromHeal,
   findRelevantPlaybooks,
@@ -1570,6 +1570,7 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as TaskRow | undefined;
   if (!task) throw new Error(`Task not found: ${taskId}`);
 
+  const runSignal = workerPool.getRunSignal(taskId);
   const depCheck = checkDependenciesSatisfied(taskId);
   if (!depCheck.ok) {
     db.prepare('UPDATE tasks SET status = ? WHERE id = ?').run('queued', taskId);
@@ -1839,6 +1840,7 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
     task.agent_id,
     task.model,
   );
+  if (runSignal?.aborted) return;
   if (!preHook.ok) {
     // Pre-hook failed — fail the task
     db.prepare('UPDATE tasks SET status = ? WHERE id = ?').run('failed', taskId);
@@ -1872,6 +1874,13 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
   // (retryTask resets iteration to 0 for re-runs, but session history persists in execution_runs)
   const cycle = getOrCreateActiveCycle(taskId, 'executor');
   reopenCycle(cycle.id);
+  // Retries, steering and healing must verify the cumulative change for this cycle.
+  if (preRunHeadSha && task.owned_paths_json && task.owned_paths_json !== '[]') {
+    const key = `task:${taskId}:cycle:${cycle.id}:scope_base`;
+    const baseline = getMemory(task.pipeline_id, 'cycle', key)[0]?.value;
+    if (baseline) preRunHeadSha = baseline;
+    else setMemory(task.pipeline_id, 'cycle', key, preRunHeadSha, taskId);
+  }
   const {
     triggerType,
     parentRunId,
@@ -2212,6 +2221,13 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       modelUsed: task.model,
     });
 
+    if (runSignal?.aborted) {
+      completeExecutionRun(runId, result, workerPool.isShuttingDown() || workerPool.consumeSteering(taskId)
+        ? 'interrupted' : 'aborted', 'Execution interrupted');
+      refreshTaskUsageMetrics(taskId, db);
+      return;
+    }
+
     // Flush any final newline-free stream policy carry buffer before checking
     if (!runtimePolicyBlock && streamPolicyCarry.trim()) {
       try {
@@ -2390,6 +2406,12 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       } catch { /* non-fatal in non-git workspaces */ }
 
       // AgentFlow 2.0: Run deterministic Hard Verification Gates before completing
+      const interruptVerification = () => {
+        db.prepare("UPDATE tasks SET verification_status = 'none' WHERE id = ? AND current_run_id = ?")
+          .run(taskId, runId);
+        db.prepare("UPDATE execution_runs SET status = 'interrupted' WHERE id = ?").run(runId);
+      };
+      runSignal?.addEventListener('abort', interruptVerification, { once: true });
       const verification = await runVerificationGatesForTask({
         pipelineId: task.pipeline_id,
         taskId,
@@ -2398,8 +2420,10 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
         workingDir,
         runId,
         attemptNumber,
-      });
+        signal: runSignal,
+      }).finally(() => runSignal?.removeEventListener('abort', interruptVerification));
 
+      if (runSignal?.aborted) return;
       if (!verification.passed) {
         const currentHealCount = task.heal_count ?? 0;
         const maxHealLoops = task.max_heal_loops ?? 3;
@@ -2777,11 +2801,11 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
               const replanRes = await runWaveDynamicReplan({
                 pipelineId: task.pipeline_id,
                 completedStage: task.stage,
+                autoStart: false,
+                signal: runSignal,
               });
-              for (const addedId of replanRes.addedTaskIds) {
-                if (checkDependenciesSatisfied(addedId).ok) {
-                  extraReadyTaskIds.push(addedId);
-                }
+              for (const id of [...replanRes.addedTaskIds, ...(replanRes.unblockedTaskIds ?? [])]) {
+                if (checkDependenciesSatisfied(id).ok) extraReadyTaskIds.push(id);
               }
             }
           }
@@ -2790,9 +2814,13 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
         }
       }
 
+      if (runSignal?.aborted) return;
       // Enqueue cascaded auto-running tasks (plus any newly added ready tasks from dynamic replan) into worker pool
       const toDispatch = [...new Set([...cascadeResult.cascaded, ...extraReadyTaskIds])];
       for (const cascadedId of toDispatch) {
+        // The mode can change while waiting for the architect. Recheck manual approval at dispatch.
+        db.prepare("UPDATE tasks SET status = 'awaiting_approval' WHERE id = ? AND approval = 'manual' AND status = 'queued'")
+          .run(cascadedId);
         const cascadedTask = db.prepare('SELECT id, pipeline_id, name, status FROM tasks WHERE id = ?')
           .get(cascadedId) as { id: string; pipeline_id: string; name: string; status: string } | undefined;
         if (cascadedTask?.status === 'queued') {
@@ -2919,6 +2947,13 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       provider,
       modelUsed: task.model,
     });
+
+    if (runSignal?.aborted) {
+      const interrupted = workerPool.isShuttingDown() || workerPool.consumeSteering(taskId);
+      db.prepare("UPDATE execution_runs SET status = ?, completed_at = ? WHERE id = ? AND status = 'running'")
+        .run(interrupted ? 'interrupted' : 'aborted', new Date().toISOString(), runId);
+      return;
+    }
 
     // If live stream policy watcher aborted execution and executor threw, enforce block status cleanly
     if (runtimePolicyBlock) {

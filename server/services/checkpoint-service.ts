@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getDb } from '../db/connection.js';
@@ -312,11 +312,26 @@ export function rollbackTaskToCheckpoint(
     throw new AppError(400, `Checkpoint commit ${row.git_sha.slice(0, 7)} no longer exists in repository`);
   }
 
-  if (isIsolatedWorktree) {
+  // Never redirect a checkpoint to the primary checkout after worktree cleanup.
+  if (!row.worktree_path || !existsSync(row.worktree_path)
+    || realpathSync(row.worktree_path) !== realpathSync(gitDir)
+    || runGit(gitDir, ['rev-parse', '--abbrev-ref', 'HEAD']) !== row.branch_name) {
+    throw new AppError(409, 'Checkpoint workspace or branch changed. Fork the checkpoint to restore it safely.');
+  }
+  const linked = runGit(gitDir, ['rev-parse', '--absolute-git-dir'])
+    !== runGit(gitDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (isIsolatedWorktree && linked) {
+    const siblings = db.prepare('SELECT id, status FROM tasks WHERE worktree_path = ? AND id != ?')
+      .all(task.worktree_path, taskId) as Array<{ id: string; status: string }>;
+    if (siblings.some((other) => other.status === 'running' || workerPool.isActive(other.id))) {
+      throw new AppError(409, 'Another task is using this worktree.');
+    }
     runGit(gitDir, ['reset', '--hard', row.git_sha]);
     runGit(gitDir, ['clean', '-fd']);
   } else {
-    // Safer restore when running in shared repo root: restore tracked files without rewriting branch history
+    if (runGit(gitDir, ['status', '--porcelain'])) {
+      throw new AppError(409, 'Shared checkout has uncommitted changes. Commit or stash them before rollback.');
+    }
     runGit(gitDir, ['checkout', row.git_sha, '--', '.']);
   }
 

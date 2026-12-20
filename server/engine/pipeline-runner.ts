@@ -21,9 +21,9 @@ import { runWaveDynamicReplan } from './dynamic-replanner.js';
 import { finalizePrFeedbackFixerTask } from '../services/pr-feedback-service.js';
 import { runTask } from './task-runner.js';
 import { runStageMergeTrain } from './merge-train.js';
-import { createTempWorktreeFromRef, getGitRoot } from './worktree-manager.js';
+import { createTempWorktreeFromRef, isGitRepo } from './worktree-manager.js';
 import { runHttpHealthGate, runPipelineFinalGates } from './verification-runner.js';
-import { getPreviewStatus, startPreviewServer } from './preview-manager.js';
+import { startPreviewServer } from './preview-manager.js';
 import { evaluateCondition, parseCondition } from '../services/condition-evaluator.js';
 import { getProviderKey } from '../lib/provider-utils.js';
 
@@ -42,7 +42,7 @@ interface TaskRow {
 /** Start a pipeline: enqueue all ready tasks (stage 0 or deps all done) */
 export function startPipeline(pipelineId: string): { started: string[]; pending: string[]; blocked?: string } {
   const db = getDb();
-  const pipeline = db.prepare('SELECT * FROM pipelines WHERE id = ?').get(pipelineId) as { id: string; name: string; status: string } | undefined;
+  const pipeline = db.prepare('SELECT * FROM pipelines WHERE id = ?').get(pipelineId) as { id: string; name: string; status: string; delivery_status: string | null } | undefined;
   if (!pipeline) throw new Error(`Pipeline not found: ${pipelineId}`);
 
   // AgentFlow 3.0 Conflict-Aware Scheduler: auto-serialize queued siblings with overlapping ownedPaths
@@ -50,7 +50,7 @@ export function startPipeline(pipelineId: string): { started: string[]; pending:
     serializeOverlappingTasks(pipelineId);
   } catch { /* non-fatal if task_deps/owned_paths absent in legacy test fixtures */ }
 
-  const tasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? ORDER BY stage, sort_order').all(pipelineId) as TaskRow[];
+  const tasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL ORDER BY stage, sort_order').all(pipelineId) as TaskRow[];
   const allDeps = db.prepare(
     `SELECT task_id, depends_on_task_id, condition FROM task_deps WHERE task_id IN (${tasks.map(() => '?').join(',') || "''"})`)
     .all(...tasks.map((t) => t.id)) as { task_id: string; depends_on_task_id: string; condition: string | null }[];
@@ -168,7 +168,15 @@ export function startPipeline(pipelineId: string): { started: string[]; pending:
     const runningTasks = tasks.filter((t) => t.status === 'running');
     const allCompleted = tasks.every((t) => t.status === 'completed' || t.status === 'skipped');
 
-    if (allCompleted) {
+    if (allCompleted && pipeline.delivery_status) {
+      if (finalDeliveryInFlight.has(pipelineId)) {
+        blocked = 'Final delivery already in progress.';
+      } else {
+        // Retry the failed/interrupted verification without rerunning the agents.
+        db.prepare("UPDATE pipelines SET status = 'running' WHERE id = ?").run(pipelineId);
+        scheduleFinalDelivery(pipelineId);
+      }
+    } else if (allCompleted) {
       blocked = 'All tasks already completed.';
     } else if (failedTasks.length > 0) {
       const names = failedTasks.map((t) => t.name).join(', ');
@@ -645,7 +653,7 @@ export function steerTaskMidRun(
   const wasRunning = isRunningInPool || task.status === 'running';
   if (wasRunning) {
     db.prepare(
-      "UPDATE tasks SET status = 'queued', iteration = MAX(0, iteration - 1), current_run_id = NULL, resume_at = NULL WHERE id = ?",
+      "UPDATE tasks SET status = 'queued', iteration = MAX(0, iteration - 1), current_run_id = NULL, verification_status = 'none', resume_at = NULL WHERE id = ?",
     ).run(taskId);
   } else if (
     ['blocked', 'failed', 'rejected', 'completed', 'awaiting_approval', 'rate_limited', 'auth_required', 'skipped'].includes(task.status)
@@ -734,6 +742,17 @@ export function recoverOrphans(): number {
 
 const finalDeliveryInFlight = new Set<string>();
 
+function scheduleFinalDelivery(pipelineId: string): void {
+  void runAutonomousFinalDelivery(pipelineId).catch((err) => {
+    console.error('[Delivery] Final verification failed', err);
+    const db = getDb();
+    if (db.open) db.prepare(`
+      UPDATE pipelines SET status = 'blocked', delivery_status = 'failed'
+      WHERE id = ? AND delivery_status = 'verifying' AND status = 'running'
+    `).run(pipelineId);
+  });
+}
+
 function hasPreviewableScript(workingDir: string): boolean {
   const pkgPath = join(workingDir, 'package.json');
   if (!existsSync(pkgPath)) return false;
@@ -773,8 +792,8 @@ export async function runAutonomousFinalDelivery(
   if (finalDeliveryInFlight.has(pipelineId)) {
     return {
       integrationBranch: null,
-      finalGatesPassed: true,
-      failedGateNames: [],
+      finalGatesPassed: false,
+      failedGateNames: ['delivery_in_progress'],
       previewUrl: null,
       previewHealthy: null,
       summary: 'Final delivery already in progress',
@@ -782,6 +801,7 @@ export async function runAutonomousFinalDelivery(
   }
 
   finalDeliveryInFlight.add(pipelineId);
+  let tempVerifyWt: ReturnType<typeof createTempWorktreeFromRef> | undefined;
   try {
     const db = getDb();
     const pipeline = db.prepare(
@@ -804,71 +824,50 @@ export async function runAutonomousFinalDelivery(
       };
     }
 
-    // 1. Final Merge Train
+    db.prepare(`
+      UPDATE pipelines SET status = 'running', delivery_status = 'verifying'
+      WHERE id = ? AND status IN ('completed', 'running', 'blocked')
+    `).run(pipelineId);
     let integrationBranch = pipeline.integration_branch;
-    try {
-      const mergeResult = runStageMergeTrain(pipelineId);
-      integrationBranch = mergeResult.integrationBranch;
-    } catch {
-      // Non-git workspace or no task branches to merge
-    }
-
-    // 2. Final Integration Verification on integrated branch worktree (when present) or workspace
-    let finalGatesPassed = true;
+    let previewable = false;
     let failedGateNames: string[] = [];
-    if (pipeline.working_dir && existsSync(pipeline.working_dir)) {
-      let tempVerifyWt: { path: string; cleanup: () => void } | null = null;
-      let verifyDir = pipeline.working_dir;
-      if (integrationBranch) {
-        try {
-          const gitRoot = getGitRoot(pipeline.working_dir);
-          const refSha = execFileSync('git', ['rev-parse', '--verify', `refs/heads/${integrationBranch}`], {
-            cwd: gitRoot,
-            stdio: 'pipe',
-          }).toString().trim();
-          if (refSha) {
-            tempVerifyWt = createTempWorktreeFromRef(pipeline.working_dir, refSha, `final-verify-${pipelineId}`);
-            verifyDir = tempVerifyWt.path;
-          }
-        } catch {
-          // Non-git workspace or integration branch not materialized — verify working_dir directly
-        }
+    try {
+      const dir = pipeline.working_dir;
+      if (!dir || !existsSync(dir)) throw new Error('Working directory unavailable');
+      if (integrationBranch || isGitRepo(dir)) {
+        const merge = runStageMergeTrain(pipelineId);
+        integrationBranch = merge.integrationBranch;
+        if (merge.conflictTaskId) throw new Error('Unresolved merge conflict: ' + merge.conflictTaskId);
+        const commit = execFileSync('git', ['rev-parse', '--verify', `refs/heads/${integrationBranch}`], {
+          cwd: dir, stdio: 'pipe',
+        }).toString().trim();
+        tempVerifyWt = createTempWorktreeFromRef(dir, commit, `delivery-${pipelineId}`);
       }
-      try {
-        const gateResult = await runPipelineFinalGates(pipelineId, verifyDir);
-        finalGatesPassed = gateResult.passed;
-        failedGateNames = gateResult.failedGates.map((g) => `${g.name} (${g.status})`);
-        if (gateResult.totalGates > 0) {
-          db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)')
-            .run(
-              pipelineId,
-              logTimestamp(),
-              finalGatesPassed ? 'success' : 'error',
-              finalGatesPassed
-                ? `Final integration verification passed (${gateResult.totalGates} gate(s))`
-                : `Final integration verification failed: ${failedGateNames.join(', ')}`,
-            );
-        }
-      } finally {
-        if (tempVerifyWt) {
-          try {
-            tempVerifyWt.cleanup();
-          } catch { /* best-effort cleanup */ }
-        }
-      }
+      const verifyDir = tempVerifyWt?.path ?? dir;
+      const gates = await runPipelineFinalGates(pipelineId, verifyDir);
+      failedGateNames = gates.failedGates.map((g) => `${g.name} (${g.status})`);
+      previewable = hasPreviewableScript(verifyDir);
+    } catch (err) {
+      failedGateNames = [err instanceof Error ? err.message : String(err)];
     }
+    const finalGatesPassed = failedGateNames.length === 0;
+    db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)')
+      .run(pipelineId, logTimestamp(), finalGatesPassed ? 'success' : 'error',
+        finalGatesPassed ? 'Final integration verification passed'
+          : `Final integration verification failed: ${failedGateNames.join(', ')}`);
 
     // 3. Auto-boot Live Preview + runtime HTTP health probe (when final gates pass)
-    let previewUrl: string | null = getPreviewStatus(pipelineId)?.url ?? null;
+    let previewUrl: string | null = null;
     let previewHealthy: boolean | null = null;
     if (
       finalGatesPassed
       && !options?.skipPreview
-      && pipeline.working_dir
-      && hasPreviewableScript(pipeline.working_dir)
+      && previewable
     ) {
       try {
-        const session = getPreviewStatus(pipelineId) ?? await startPreviewServer(pipelineId);
+        // Preserve build output generated by required gates for the lifetime of this preview.
+        const session = await startPreviewServer(pipelineId, undefined, tempVerifyWt);
+        tempVerifyWt = undefined;
         previewUrl = session.url;
         const probe = await runHttpHealthGate(session.url, 8_000);
         previewHealthy = probe.status === 'passed';
@@ -897,6 +896,20 @@ export async function runAutonomousFinalDelivery(
       ? `Factory delivered cleanly${integrationBranch ? ` on ${integrationBranch}` : ''}${previewUrl ? ` · Preview: ${previewUrl}` : ''}.`
       : `Factory finished tasks, but final verification failed: ${failedGateNames.join(', ')}.`;
 
+    // Do not overwrite a pause or a new wave started while verification was running.
+    const settled = db.prepare(`
+      UPDATE pipelines SET status = ?, delivery_status = ? WHERE id = ? AND status = 'running'
+        AND delivery_status = 'verifying'
+        AND NOT EXISTS (
+          SELECT 1 FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL
+            AND status NOT IN ('completed', 'skipped')
+        )
+    `).run(finalGatesPassed ? 'completed' : 'blocked', finalGatesPassed ? null : 'failed', pipelineId, pipelineId);
+    if (!settled.changes) {
+      return { integrationBranch, finalGatesPassed: false, failedGateNames: ['delivery_superseded'],
+        previewUrl, previewHealthy, summary: 'Pipeline changed during final delivery' };
+    }
+
     // 4. Persist Delivery Summary to shared Blackboard
     try {
       const now = new Date().toISOString();
@@ -909,6 +922,9 @@ export async function runAutonomousFinalDelivery(
       `).run(`bb_del_${Date.now()}`, pipelineId, summary, now, now);
     } catch { /* ignore if table absent */ }
 
+    eventBus.emit(finalGatesPassed ? 'pipeline:completed' : 'pipeline:failed', {
+      pipelineId, pipelineName: pipeline.name, status: finalGatesPassed ? 'completed' : 'blocked',
+    });
     eventBus.emit('factory:delivered', {
       pipelineId: pipeline.id,
       pipelineName: pipeline.name,
@@ -928,6 +944,7 @@ export async function runAutonomousFinalDelivery(
       summary,
     };
   } finally {
+    tempVerifyWt?.cleanup();
     finalDeliveryInFlight.delete(pipelineId);
   }
 }
@@ -1073,11 +1090,12 @@ export function setupCascadeListener(): void {
     ).get(data.pipelineId) as { id: string; name: string; status: string; autonomy_mode?: string } | undefined;
 
     if (freshPipeline?.status === 'completed') {
-      eventBus.emit('pipeline:completed', {
-        pipelineId: freshPipeline.id, pipelineName: freshPipeline.name, status: 'completed',
-      });
       if (freshPipeline.autonomy_mode === 'autopilot') {
-        void runAutonomousFinalDelivery(freshPipeline.id);
+        scheduleFinalDelivery(freshPipeline.id);
+      } else {
+        eventBus.emit('pipeline:completed', {
+          pipelineId: freshPipeline.id, pipelineName: freshPipeline.name, status: 'completed',
+        });
       }
     }
   });

@@ -25,6 +25,7 @@ const SCHEMA = `
     budget_cap_usd REAL,
     blueprint_id TEXT,
     integration_branch TEXT,
+    delivery_status TEXT,
     preview_url TEXT,
     preview_port INTEGER
   );
@@ -36,6 +37,7 @@ const SCHEMA = `
     agent_id TEXT NOT NULL,
     model TEXT NOT NULL DEFAULT 'claude',
     approval TEXT NOT NULL DEFAULT 'auto',
+    approval_before_mode TEXT,
     status TEXT NOT NULL DEFAULT 'queued',
     stage INTEGER NOT NULL DEFAULT 0,
     input TEXT NOT NULL DEFAULT '',

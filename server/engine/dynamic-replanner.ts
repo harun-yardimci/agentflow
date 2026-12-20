@@ -4,10 +4,11 @@ import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { getProviderKey } from '../lib/provider-utils.js';
+import { parseCliOutput } from '../executor/output-parser.js';
 import { createExecutor } from '../executor/index.js';
 import { generateRepoMap } from '../services/repo-map-service.js';
 import { recalcPipelineStatus } from '../services/pipeline-service.js';
-import { checkDependenciesSatisfied } from '../services/task-service.js';
+import { cascadeAfterSkips, checkDependenciesSatisfied } from '../services/task-service.js';
 import { eventBus } from './event-bus.js';
 import { getPipelineBudgetStatus } from './budget-guard.js';
 import { listBlackboard, upsertBlackboardEntry } from './director-service.js';
@@ -49,6 +50,7 @@ export interface DynamicReplanResult {
   updatedTaskIds: string[];
   addedTaskIds: string[];
   cancelledTaskIds: string[];
+  unblockedTaskIds?: string[];
   serializedEdges: number;
 }
 
@@ -126,7 +128,9 @@ export function listReplanHistory(pipelineId: string): ReplanHistoryEntry[] {
 
 /** Parse strict JSON replan payload out of raw LLM text or fenced code blocks */
 export function parseReplanJson(raw: string): ReplanPayload | null {
-  const trimmed = raw.trim();
+  const output = parseCliOutput(raw);
+  if (output.isError) return null;
+  const trimmed = output.content.trim();
   if (!trimmed) return null;
 
   const candidates: string[] = [trimmed];
@@ -141,7 +145,7 @@ export function parseReplanJson(raw: string): ReplanPayload | null {
   for (const candidate of candidates) {
     try {
       const obj = JSON.parse(candidate) as Record<string, unknown>;
-      if (!obj || typeof obj !== 'object') continue;
+      if (!obj || ![obj.updateTasks, obj.addTasks, obj.cancelTaskIds].some(Array.isArray)) continue;
 
       const summary = typeof obj.summary === 'string' && obj.summary.trim()
         ? obj.summary.trim().slice(0, 400)
@@ -218,6 +222,7 @@ export async function runWaveDynamicReplan(input: {
   force?: boolean;
   skipLlm?: boolean;
   autoStart?: boolean;
+  signal?: AbortSignal;
 }): Promise<DynamicReplanResult> {
   const lockKey = `${input.pipelineId}:${input.completedStage}`;
   if (replanInFlight.has(lockKey)) {
@@ -248,6 +253,7 @@ async function runWaveDynamicReplanInner(input: {
   force?: boolean;
   skipLlm?: boolean;
   autoStart?: boolean;
+  signal?: AbortSignal;
 }): Promise<DynamicReplanResult> {
   const db = getDb();
   const pipeline = db
@@ -453,6 +459,14 @@ async function runWaveDynamicReplanInner(input: {
     };
   }
 
+  input.signal?.throwIfAborted();
+  // Refresh the mode in case an operator changed it while the architect was running.
+  const current = db.prepare('SELECT autonomy_mode, status FROM pipelines WHERE id = ?')
+    .get(pipeline.id) as { autonomy_mode: string; status: string } | undefined;
+  if (!current || (current.status === 'paused' && input.signal)) {
+    throw new AppError(409, 'Pipeline stopped during replanning');
+  }
+
   // 4. Apply mutations atomically (strictly restricted to queued tasks in stages > completedStage)
   const allowedQueuedIds = new Set(remainingQueued.map((t) => t.id));
   const updatedTaskIds: string[] = [];
@@ -467,7 +481,7 @@ async function runWaveDynamicReplanInner(input: {
     .prepare('SELECT id, default_model FROM agents')
     .all() as Array<{ id: string; default_model: string }>;
   const agentMap = new Map(agents.map((a) => [a.id, a]));
-  const approvalDefault = pipeline.autonomy_mode === 'supervised' ? 'manual' : 'auto';
+  const approvalDefault = current.autonomy_mode === 'supervised' ? 'manual' : 'auto';
   const validPipelineTaskIds = new Set(
     (
       db.prepare('SELECT id FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL')
@@ -479,7 +493,7 @@ async function runWaveDynamicReplanInner(input: {
       .get(pipeline.id) as { cnt: number }
   ).cnt;
 
-  db.transaction(() => {
+  const { edges, unblockedTaskIds } = db.transaction(() => {
     // 4a. Enrich/adjust existing queued tasks
     for (const upd of payload.updateTasks) {
       if (!allowedQueuedIds.has(upd.taskId)) continue;
@@ -549,7 +563,7 @@ async function runWaveDynamicReplanInner(input: {
         nt.name,
         agentId,
         model,
-        approvalDefault,
+        current.autonomy_mode === 'gates_only' && boundedStage === maxStageIdx ? 'manual' : approvalDefault,
         boundedStage,
         stageId,
         nt.prompt,
@@ -569,17 +583,20 @@ async function runWaveDynamicReplanInner(input: {
       validPipelineTaskIds.add(taskId);
       addedTaskIds.push(taskId);
     }
+    const edges = serializeOverlappingTasks(pipeline.id);
+    const unblockedTaskIds = cancelledTaskIds.length
+      ? cascadeAfterSkips(pipeline.id, cancelledTaskIds[0]!)
+      : [];
+    recalcPipelineStatus(pipeline.id);
+    return { edges, unblockedTaskIds };
   })();
 
-  // 5. Re-run Conflict-Aware Scheduler so any new/updated ownedPaths never collide
-  const edges = serializeOverlappingTasks(pipeline.id);
-  recalcPipelineStatus(pipeline.id);
-
-  // 5b. Enqueue newly added ready tasks if pipeline is actively running (or explicitly requested)
-  if (addedTaskIds.length > 0 && input.autoStart !== false && (pipeline.status === 'running' || input.autoStart === true)) {
+  // Automatic wave dispatch is owned by task-runner. Manual replans may dispatch here.
+  const readyIds = new Set([...addedTaskIds, ...unblockedTaskIds]);
+  if (readyIds.size && input.autoStart !== false && (current.status === 'running' || input.autoStart === true)) {
     try {
       const { runTask } = await import('./task-runner.js');
-      for (const addedId of addedTaskIds) {
+      for (const addedId of readyIds) {
         const addedRow = db.prepare('SELECT id, name, status, approval FROM tasks WHERE id = ?')
           .get(addedId) as { id: string; name: string; status: string; approval: string } | undefined;
         if (
@@ -655,6 +672,7 @@ async function runWaveDynamicReplanInner(input: {
     updatedTaskIds,
     addedTaskIds,
     cancelledTaskIds,
+    unblockedTaskIds,
     serializedEdges: edges.length,
   };
 }

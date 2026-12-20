@@ -521,6 +521,7 @@ export function runCommandInDockerSandbox(
   shellCommand: string,
   workingDir: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ status: 'passed' | 'failed' | 'timeout'; exitCode: number | null; stdout: string; stderr: string; durationMs: number }> {
   const start = Date.now();
   const containerName = `af_sbx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -537,10 +538,15 @@ export function runCommandInDockerSandbox(
     });
     proc.stdin.end();
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const terminate = () => {
       void execFileAsync('docker', ['rm', '-f', containerName], { timeout: 3_000 }).catch(() => { /* ignore */ });
       proc.kill('SIGKILL');
+    };
+    signal?.addEventListener('abort', terminate, { once: true });
+    proc.once('close', () => signal?.removeEventListener('abort', terminate));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminate();
     }, Math.max(2_000, timeoutMs));
 
     proc.stdout.on('data', (chunk: Buffer) => {

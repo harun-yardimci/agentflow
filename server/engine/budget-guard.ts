@@ -27,11 +27,11 @@ export function getPipelineBudgetStatus(pipelineId: string): BudgetStatus {
     SELECT COALESCE(SUM(COALESCE(er.cost_usd, 0)), 0) AS run_cost
     FROM execution_runs er
     JOIN tasks t ON t.id = er.task_id
-    WHERE t.pipeline_id = ? AND t.archived_at IS NULL
+    WHERE t.pipeline_id = ?
   `).get(pipelineId) as { run_cost: number } | undefined;
 
   const taskRow = db.prepare(
-    'SELECT COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS task_cost FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL',
+    'SELECT COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS task_cost FROM tasks WHERE pipeline_id = ?',
   ).get(pipelineId) as { task_cost: number } | undefined;
 
   const spentUsd = Math.max(spendRow?.run_cost ?? 0, taskRow?.task_cost ?? 0);

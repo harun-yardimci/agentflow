@@ -665,7 +665,7 @@ export function AutonomySettingsTab({
               </div>
               <p className="text-xs text-zinc-400">
                 {sandboxStatus?.available
-                  ? 'Docker daemon detected. Runs verification commands in air-gapped read-only containers.'
+                  ? 'Runs command gates in containers. If Docker is unavailable, verification fails.'
                   : (sandboxStatus?.reason || 'Start Docker Desktop or OrbStack to enable container isolation.')}
               </p>
             </div>
@@ -681,7 +681,7 @@ export function AutonomySettingsTab({
                 Enable Agent-Level Container Sandbox (3.0)
               </div>
               <p className="text-xs text-zinc-400">
-                Runs coding CLI agents inside disposable containers mounted strictly to the task worktree with allowlisted API keys only.
+                Runs coding agents in disposable containers. Tasks stop if Docker or the configured image is unavailable.
               </p>
             </div>
             <ToggleSwitch

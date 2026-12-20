@@ -1,10 +1,11 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
 import { checkCommand } from '../safety/index.js';
+import { createTempWorktreeFromRef, type TempWorktreeInfo } from './worktree-manager.js';
 import { eventBus } from './event-bus.js';
 
 export interface PreviewSession {
@@ -19,6 +20,8 @@ export interface PreviewSession {
 
 interface InternalPreview extends PreviewSession {
   proc: ChildProcess;
+  commit: string | null;
+  worktree?: TempWorktreeInfo;
 }
 
 const activePreviews = new Map<string, InternalPreview>();
@@ -101,39 +104,56 @@ export function getPreviewStatus(pipelineId: string): PreviewSession | null {
 export async function startPreviewServer(
   pipelineId: string,
   commandOverride?: string,
+  verifiedWorktree?: TempWorktreeInfo,
 ): Promise<PreviewSession> {
-  const existing = activePreviews.get(pipelineId);
-  if (existing && (existing.state === 'running' || existing.state === 'starting')) {
-    return toPublicSession(existing);
-  }
   if (startingPipelines.has(pipelineId)) {
     throw new AppError(409, 'Preview server is already starting for this pipeline');
   }
 
   const db = getDb();
-  const pipeline = db.prepare('SELECT id, name, status, working_dir FROM pipelines WHERE id = ?')
-    .get(pipelineId) as { id: string; name: string; status: string; working_dir: string } | undefined;
+  const pipeline = db.prepare('SELECT id, name, status, working_dir, integration_branch FROM pipelines WHERE id = ?')
+    .get(pipelineId) as { id: string; name: string; status: string; working_dir: string; integration_branch: string | null } | undefined;
   if (!pipeline) throw new AppError(404, 'Pipeline not found');
 
   if (!existsSync(pipeline.working_dir)) {
     throw new AppError(400, `Working directory does not exist: ${pipeline.working_dir}`);
   }
 
-  const command = commandOverride?.trim() || detectPreviewCommand(pipeline.working_dir);
-  const safety = checkCommand(command);
-  if (!safety.allowed) {
-    const desc = safety.violations.map((v) => v.description).join('; ');
-    throw new AppError(400, `Blocked unsafe preview command: ${desc}`);
+  let commit = verifiedWorktree?.ref ?? null;
+  if (!commit && pipeline.integration_branch) {
+    try {
+      commit = execFileSync('git', ['rev-parse', '--verify', `refs/heads/${pipeline.integration_branch}`], {
+        cwd: pipeline.working_dir, stdio: 'pipe',
+      }).toString().trim();
+    } catch {
+      // Manual previews before the first merge can use the original workspace.
+      if (pipeline.status === 'completed') throw new AppError(409, 'Integration branch unavailable');
+    }
   }
+  const existing = activePreviews.get(pipelineId);
+  if (existing && !verifiedWorktree && existing.commit === commit) return toPublicSession(existing);
 
   startingPipelines.add(pipelineId);
   let port = 0;
+  let worktree: TempWorktreeInfo | undefined;
   try {
+    // Keep the preview pinned to the verified revision until the process exits.
+    worktree = verifiedWorktree ?? (commit
+      ? createTempWorktreeFromRef(pipeline.working_dir, commit, `preview-${pipelineId}`)
+      : undefined);
+    const workingDir = worktree?.path ?? pipeline.working_dir;
+    const command = commandOverride?.trim() || detectPreviewCommand(workingDir);
+    const safety = checkCommand(command);
+    if (!safety.allowed) {
+      const desc = safety.violations.map((v) => v.description).join('; ');
+      throw new AppError(400, `Blocked unsafe preview command: ${desc}`);
+    }
     port = await allocatePreviewPort();
+    if (existing) stopPreviewServer(pipelineId);
     const url = `http://127.0.0.1:${port}`;
 
     const proc = spawn('sh', ['-c', command], {
-      cwd: pipeline.working_dir,
+      cwd: workingDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
       env: {
@@ -155,6 +175,8 @@ export async function startPreviewServer(
       startedAt: new Date().toISOString(),
       logs: [],
       proc,
+      commit,
+      worktree,
     };
 
     const pushLog = (chunk: Buffer) => {
@@ -175,10 +197,11 @@ export async function startPreviewServer(
         session.logs.push(errMsg.slice(0, 500));
       }
       session.state = state;
+      session.worktree?.cleanup();
+      session.worktree = undefined;
+      if (activePreviews.get(pipelineId) !== session) return;
       reservedPorts.delete(port);
-      if (activePreviews.get(pipelineId) === session) {
-        activePreviews.delete(pipelineId);
-      }
+      activePreviews.delete(pipelineId);
       try {
         getDb().prepare('UPDATE pipelines SET preview_url = NULL, preview_port = NULL WHERE id = ?').run(pipelineId);
       } catch { /* DB may be closed during shutdown */ }
@@ -215,6 +238,8 @@ export async function startPreviewServer(
 
     return toPublicSession(session);
   } catch (err) {
+    // A caller supplying a verified worktree retains ownership until startup succeeds.
+    if (!verifiedWorktree) worktree?.cleanup();
     if (port > 0) reservedPorts.delete(port);
     throw err;
   } finally {
@@ -228,6 +253,8 @@ export function stopPreviewServer(pipelineId: string): { stopped: boolean } {
     return { stopped: false };
   }
   killPreviewGroup(session.proc.pid);
+  session.worktree?.cleanup();
+  session.worktree = undefined;
   reservedPorts.delete(session.port);
   activePreviews.delete(pipelineId);
   try {

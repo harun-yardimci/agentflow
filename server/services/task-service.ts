@@ -758,7 +758,7 @@ export function updateTask(taskId: string, data: {
   if (data.name !== undefined) { fields.push('name = ?'); values.push(data.name); }
   if (data.agentId !== undefined) { fields.push('agent_id = ?'); values.push(data.agentId); }
   if (data.model !== undefined) { fields.push('model = ?'); values.push(data.model); }
-  if (data.approval !== undefined) { fields.push('approval = ?'); values.push(data.approval); }
+  if (data.approval !== undefined) { fields.push('approval = ?', 'approval_before_mode = NULL'); values.push(data.approval); }
   if (data.stage !== undefined) { fields.push('stage = ?'); values.push(data.stage); }
   if (data.input !== undefined) {
     fields.push('input = ?', 'current_input = ?');
@@ -1049,6 +1049,21 @@ export function completeAndCascade(taskId: string, output: string, duration: str
   return { task: getTask(taskId), cascaded };
 }
 
+/** Re-evaluate conditions and approvals after one or more skips in the same transaction. */
+export function cascadeAfterSkips(pipelineId: string, skippedId: string): string[] {
+  const db = getDb();
+  const allTasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL').all(pipelineId) as TaskRow[];
+  const allDeps = db.prepare(
+    `SELECT task_id, depends_on_task_id, condition FROM task_deps WHERE task_id IN (${allTasks.map(() => '?').join(',')})`
+  ).all(...allTasks.map((t) => t.id)) as { task_id: string; depends_on_task_id: string; condition: string | null }[];
+
+  const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
+  const skipped = allTasks.find((task) => task.id === skippedId);
+  if (skipped) insertLog.run(pipelineId, logTimestamp(), 'info', `'${skipped.name}' skipped`);
+
+  return cascadeDependents(pipelineId, skippedId, allTasks, allDeps, insertLog).cascaded;
+}
+
 /**
  * Skip a task manually and cascade to its dependents.
  */
@@ -1062,16 +1077,7 @@ export function skipAndCascade(taskId: string) {
   const run = db.transaction(() => {
     db.prepare('UPDATE tasks SET status = ? WHERE id = ?').run('skipped', taskId);
 
-    const allTasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL').all(existing.pipeline_id) as TaskRow[];
-    const allDeps = db.prepare(
-      `SELECT task_id, depends_on_task_id, condition FROM task_deps WHERE task_id IN (${allTasks.map(() => '?').join(',')})`
-    ).all(...allTasks.map((t) => t.id)) as { task_id: string; depends_on_task_id: string; condition: string | null }[];
-
-    const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
-    insertLog.run(existing.pipeline_id, logTimestamp(), 'info', `'${existing.name}' skipped`);
-
-    const result = cascadeDependents(existing.pipeline_id, taskId, allTasks, allDeps, insertLog);
-    cascaded = result.cascaded;
+    cascaded = cascadeAfterSkips(existing.pipeline_id, taskId);
 
     recalcPipelineStatus(existing.pipeline_id);
   });

@@ -68,16 +68,13 @@ export class CLIExecutor implements BaseExecutor {
       ?.map((f) => `.attachments/${f.originalName}`) ?? [];
     // Determine Agent-Level Docker Sandbox mode BEFORE building CLI args so host-only
     // paths (additionalWorkspaceDirs) are omitted when running inside a container.
-    let useAgentSandbox = false;
-    if (isAgentSandboxEnabled()) {
+    this.aborted = false;
+    const useAgentSandbox = isAgentSandboxEnabled();
+    if (useAgentSandbox) {
       const sbx = await getDockerSandboxStatus();
-      if (sbx.available && sbx.agentImageReady) {
-        useAgentSandbox = true;
-      } else if (sbx.available && !sbx.agentImageReady) {
-        onStderr?.(`[AgentSandbox] Image "${sbx.agentImage}" not built yet — run "npm run sandbox:build" (or Settings -> Build Sandbox Image). Falling back to host worktree.\n`);
-      } else {
-        onStderr?.(`[AgentSandbox] Docker daemon unavailable (${sbx.reason ?? 'offline'}) — running CLI on host worktree.\n`);
-      }
+      if (this.aborted) throw new Error('Aborted: sandbox startup cancelled');
+      if (!sbx.available) throw new Error(`Agent sandbox requires Docker: ${sbx.reason ?? 'offline'}`);
+      if (!sbx.agentImageReady) throw new Error(`Agent sandbox image "${sbx.agentImage}" missing. Run npm run sandbox:build.`);
     }
 
     const additionalWorkspaceDirs = useAgentSandbox ? [] : getAdditionalWorkspaceDirs(input.workingDir);
@@ -98,7 +95,6 @@ export class CLIExecutor implements BaseExecutor {
     });
 
     const startTime = Date.now();
-    this.aborted = false;
     this.pendingControlRequests = 0;
     this.activeContainerName = null;
 
@@ -123,29 +119,22 @@ export class CLIExecutor implements BaseExecutor {
     if (useAgentSandbox) {
       const containerName = `af_agent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const mergedSecretEnv = { ...process.env, ...input.env };
-      try {
-        const containerArgs = buildAgentContainerArgs({
-          workingDir: input.workingDir,
-          command: template.command,
-          cliArgs: args,
-          env: mergedSecretEnv,
-          interactiveStdin: isInteractive || template.useStdin,
-          containerName,
-        });
-        spawnCommand = 'docker';
-        spawnArgs = containerArgs;
-        // Provide allowlisted keys strictly in child env so `docker run -e KEY` inherits them without argv exposure
-        spawnEnv = {
-          ...cleanEnv,
-          ...extractAllowedAgentSandboxEnv(mergedSecretEnv),
-        };
-        this.activeContainerName = containerName;
-      } catch (err) {
-        spawnCommand = template.command;
-        spawnArgs = args;
-        this.activeContainerName = null;
-        onStderr?.(`[AgentSandbox] Falling back to host execution: ${err instanceof Error ? err.message : String(err)}\n`);
-      }
+      const containerArgs = buildAgentContainerArgs({
+        workingDir: input.workingDir,
+        command: template.command,
+        cliArgs: args,
+        env: mergedSecretEnv,
+        interactiveStdin: isInteractive || template.useStdin,
+        containerName,
+      });
+      spawnCommand = 'docker';
+      spawnArgs = containerArgs;
+      // Provide allowlisted keys strictly in child env so `docker run -e KEY` inherits them without argv exposure
+      spawnEnv = {
+        ...cleanEnv,
+        ...extractAllowedAgentSandboxEnv(mergedSecretEnv),
+      };
+      this.activeContainerName = containerName;
     }
 
     return new Promise<ExecutorResult>((resolve, reject) => {
