@@ -1794,9 +1794,15 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
     } catch { /* non-fatal */ }
   }
 
-  // 1. Increment iteration
-  db.prepare('UPDATE tasks SET iteration = iteration + 1, status = ? WHERE id = ?')
-    .run('running', taskId);
+  // 1. A queued worker can start well after dispatch. Publish both states atomically.
+  db.transaction(() => {
+    db.prepare("UPDATE tasks SET iteration = iteration + 1, status = 'running' WHERE id = ?")
+      .run(taskId);
+    db.prepare(`
+      UPDATE pipelines SET status = 'running', delivery_status = NULL
+      WHERE id = ? AND status != 'paused' AND (status != 'running' OR delivery_status IS NOT NULL)
+    `).run(task.pipeline_id);
+  })();
 
   // 2. Resolve working directory (worktree with dependency merging)
   let workingDir: string;

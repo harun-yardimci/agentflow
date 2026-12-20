@@ -555,7 +555,7 @@ export function deletePipeline(id: string) {
   return { deleted: true };
 }
 
-export function recalcPipelineStatus(pipelineId: string, options?: { awaitFinalDelivery?: boolean }) {
+export function recalcPipelineStatus(pipelineId: string, options?: { awaitFinalDelivery?: boolean; hasReadyTasks?: boolean }) {
   const db = getDb();
   const current = db.prepare('SELECT status, autonomy_mode, budget_cap_usd, delivery_status FROM pipelines WHERE id = ?')
     .get(pipelineId) as { status: string; autonomy_mode: string; budget_cap_usd: number | null; delivery_status: string | null } | undefined;
@@ -566,6 +566,8 @@ export function recalcPipelineStatus(pipelineId: string, options?: { awaitFinalD
   }
   const tasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL').all(pipelineId) as TaskRow[];
   const newStatus = computePipelineStatus(tasks);
+  // The last worker may still hold its slot while handing off to a ready dependent.
+  if (newStatus === 'queued' && current?.status === 'running' && options?.hasReadyTasks) return;
   // A task-only recalculation cannot certify a delivery. A new wave invalidates the old result.
   if (newStatus === 'completed') {
     if (current?.delivery_status) return;

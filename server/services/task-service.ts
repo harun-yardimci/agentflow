@@ -1044,7 +1044,7 @@ export function completeAndCascade(
     cascaded = result.cascaded;
 
     // 4. Recalc pipeline status
-    recalcPipelineStatus(existing.pipeline_id, options);
+    recalcPipelineStatus(existing.pipeline_id, { ...options, hasReadyTasks: cascaded.length > 0 });
   });
 
   run();

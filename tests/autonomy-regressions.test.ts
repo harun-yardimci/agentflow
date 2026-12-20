@@ -295,6 +295,36 @@ describe('Real worker lifecycle with a stub CLI', () => {
 });
 
 describe('Planning and autonomous delivery', () => {
+  it.each([1, 3])('keeps the pipeline running when two tasks unblock the next stage (workers: %i)', async (workers) => {
+    initRepo();
+    db.exec(`
+      UPDATE pipelines SET autonomy_mode='autopilot';
+      UPDATE settings SET value='${workers}' WHERE key='max_parallel_tasks';
+      UPDATE settings SET value='false' WHERE key='dynamic_replanning';
+      INSERT INTO tasks (id, pipeline_id, name, agent_id, stage, use_worktree)
+      VALUES ('b','p','B','developer',0,0), ('c','p','C','developer',1,0);
+      INSERT INTO task_deps (task_id, depends_on_task_id) VALUES ('c','a'), ('c','b');
+    `);
+    const starts: Array<{ id: string; status: string }> = [];
+    const capture = ({ taskId }: { taskId: string }) => {
+      starts.push({ id: taskId, status: getPipeline('p').status });
+    };
+    eventBus.on('task:started', capture);
+    vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(success);
+    try {
+      startPipeline('p');
+      await idle();
+    } finally {
+      eventBus.off('task:started', capture);
+    }
+    expect(starts).toHaveLength(3);
+    expect(starts.at(-1)).toEqual({ id: 'c', status: 'running' });
+    expect(starts.every((start) => start.status === 'running')).toBe(true);
+    expect(db.prepare("SELECT json_extract(payload, '$.status') FROM events WHERE event_type='pipeline:stage_advanced' ORDER BY rowid").pluck().all())
+      .toEqual(['running', 'running']);
+    expect(pipeline()).toBe('completed');
+  }, 20000);
+
   it('unwraps structured planner results and rejects error or empty envelopes', () => {
     const plan = JSON.stringify({ specMarkdown: '# Project', tasks: [{ name: 'A', prompt: 'implement' }] });
     const replan = JSON.stringify({ summary: 'skip B', cancelTaskIds: ['b'] });
