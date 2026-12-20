@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { getDb } from '../db/connection.js';
 import { resolvePackageRoot } from '../lib/runtime-paths.js';
+import { claudeSandboxAuth } from './claude-sandbox-auth.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -29,6 +30,7 @@ const AGENT_CREDENTIALS = new Map<string, string[]>([
 ]);
 
 export interface SandboxStatus extends SandboxConfig {
+  claudeAuth: ReturnType<typeof claudeSandboxAuth> | 'unsupported_image';
   codexAuth: 'api_key' | 'login_file' | 'disabled' | 'missing_file' | 'unsupported_image';
   available: boolean;
   dockerVersion: string | null;
@@ -205,6 +207,9 @@ let cachedDockerCheck: {
 export async function getDockerSandboxStatus(forceRefresh = false): Promise<SandboxStatus> {
   const config = getSandboxConfig();
   const codexAuth = resolveCodexAuth(config.agentImage, process.env).mode;
+  const claudeMode = claudeSandboxAuth();
+  const claudeAuth = claudeMode === 'keychain' && config.agentImage !== DEFAULT_AGENT_SANDBOX_IMAGE
+    ? 'unsupported_image' : claudeMode;
   const dockerfilePresent = existsSync(resolveSandboxDockerfilePath());
   const now = Date.now();
 
@@ -217,6 +222,7 @@ export async function getDockerSandboxStatus(forceRefresh = false): Promise<Sand
     return {
       ...config,
       codexAuth,
+      claudeAuth,
       available: cachedDockerCheck.available,
       dockerVersion: cachedDockerCheck.version,
       agentImageReady: cachedDockerCheck.agentImageReady,
@@ -262,6 +268,7 @@ export async function getDockerSandboxStatus(forceRefresh = false): Promise<Sand
   return {
     ...config,
     codexAuth,
+    claudeAuth,
     available: cachedDockerCheck.available,
     dockerVersion: cachedDockerCheck.version,
     agentImageReady: cachedDockerCheck.agentImageReady,
@@ -432,6 +439,7 @@ export function buildAgentContainerArgs(options: {
   cliArgs: string[];
   env?: Record<string, string | undefined>;
   interactiveStdin?: boolean;
+  claudeLoginStdin?: boolean;
   config?: Partial<SandboxConfig>;
   containerName?: string;
 }): string[] {
@@ -441,6 +449,9 @@ export function buildAgentContainerArgs(options: {
     : options.config?.image && SAFE_IMAGE_RE.test(options.config.image)
       ? options.config.image
       : base.agentImage;
+  if (options.claudeLoginStdin && (options.command !== 'claude' || image !== DEFAULT_AGENT_SANDBOX_IMAGE)) {
+    throw new Error('Claude Code login sharing requires the default AgentFlow sandbox image and Claude CLI.');
+  }
   const memoryLimit = options.config?.memoryLimit && SAFE_MEM_RE.test(options.config.memoryLimit)
     ? options.config.memoryLimit
     : base.memoryLimit;
@@ -457,7 +468,7 @@ export function buildAgentContainerArgs(options: {
     '--init',
   ];
 
-  if (options.interactiveStdin) {
+  if (options.interactiveStdin || options.claudeLoginStdin) {
     dockerArgs.push('-i');
   }
 
@@ -547,7 +558,15 @@ export function buildAgentContainerArgs(options: {
     dockerArgs.push('--name', options.containerName);
   }
 
-  dockerArgs.push(image, options.command, ...options.cliArgs);
+  if (options.claudeLoginStdin) {
+    // Keep the token out of Docker inspect and argv. The first line is reserved for
+    // authentication, leaving the same stream available for interactive control.
+    dockerArgs.push('--pull=never', '--entrypoint', '/bin/sh', image, '-c',
+      'IFS= read -r CLAUDE_CODE_OAUTH_TOKEN || exit 1; export CLAUDE_CODE_OAUTH_TOKEN; exec /usr/local/bin/claude "$@"',
+      'claude', ...options.cliArgs);
+  } else {
+    dockerArgs.push(image, options.command, ...options.cliArgs);
+  }
   return dockerArgs;
 }
 

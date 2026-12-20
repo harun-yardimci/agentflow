@@ -583,6 +583,7 @@ export interface GateArtifact {
 export interface SandboxStatus {
   available: boolean;
   codexAuth?: 'api_key' | 'login_file' | 'disabled' | 'missing_file' | 'unsupported_image';
+  claudeAuth?: 'api_key' | 'oauth_token' | 'keychain' | 'disabled' | 'unsupported_profile' | 'unsupported_image';
   enabled: boolean;
   agentSandboxEnabled?: boolean;
   image: string;

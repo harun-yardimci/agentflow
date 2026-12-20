@@ -103,6 +103,24 @@ describe('Docker agent authentication', () => {
     expect(args('codex', { AGENTFLOW_DOCKER_CODEX_LOGIN: '1' }).join(' ')).not.toContain('auth.json');
   });
 
+  it('limits Claude login delivery to stdin on the local default Claude image', () => {
+    const options = {
+      workingDir: dir, command: 'claude', cliArgs: ['-p', 'literal $HOME'], env: {},
+      interactiveStdin: true, claudeLoginStdin: true,
+    };
+    const run = sandbox.buildAgentContainerArgs(options);
+    expect(run.filter((arg) => arg === '-i')).toHaveLength(1);
+    expect(run).toContain('--pull=never');
+    expect(run).not.toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(run.slice(-3)).toEqual(['claude', '-p', 'literal $HOME']);
+    expect(run).toContainEqual(expect.stringContaining('read -r CLAUDE_CODE_OAUTH_TOKEN'));
+    expect(() => sandbox.buildAgentContainerArgs({ ...options, command: 'codex' })).toThrow(/Claude CLI/);
+    expect(() => sandbox.buildAgentContainerArgs({ ...options, config: { agentImage: 'other:latest' } }))
+      .toThrow(/default AgentFlow sandbox image/);
+    expect(args('claude', { AGENTFLOW_DOCKER_CLAUDE_LOGIN: '1' })).not.toContain('--entrypoint');
+    expect(sandbox.buildDockerRunArgs({ workingDir: dir, shellCommand: 'true' }).join(' ')).not.toContain('CLAUDE');
+  });
+
   it('rejects absent, empty and symlinked login files and custom images', () => {
     const file = join(home, 'auth.json');
     expect(() => args()).toThrow(/codex login/);
@@ -161,7 +179,7 @@ describe('Workspace and execution boundaries', () => {
 
   it('fails closed for unavailable Docker, missing image and invalid agent mounts', async () => {
     db.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('sandbox_enabled','true'),('agent_sandbox_enabled','true')");
-    const status = { ...sandbox.getSandboxConfig(), codexAuth: 'disabled' as const, available: false, agentImageReady: false, dockerfilePresent: true, dockerVersion: null };
+    const status = { ...sandbox.getSandboxConfig(), codexAuth: 'disabled' as const, claudeAuth: 'disabled' as const, available: false, agentImageReady: false, dockerfilePresent: true, dockerVersion: null };
     const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(status);
     const input = { workingDir: dir, model: 'claude:sonnet', prompt: 'test', timeoutMs: 1000 };
     // No external CLI should be reachable even if the guard regresses.

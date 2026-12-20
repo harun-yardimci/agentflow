@@ -84,7 +84,16 @@ npm start             # Production server (from source)
 
 Build the agent image with `npm run sandbox:build`, then enable **Agent-Level Container Sandbox** in **Settings → Autonomy & Guardrails**. Select CLI mode for the provider. Enable the separate gate sandbox to run verification commands in Docker too.
 
-For API authentication, set the selected CLI's environment variables before starting AgentFlow. Codex uses `CODEX_API_KEY` or `OPENAI_API_KEY`. Claude Code uses `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. Host keychain sessions stay on the host.
+For API authentication, set the selected CLI's environment variables before starting AgentFlow. Codex uses `CODEX_API_KEY` or `OPENAI_API_KEY`. Claude Code uses `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. Explicit credentials take priority over login sharing.
+
+For trusted local Claude Code projects on macOS, use the default Claude profile and a local Docker socket. After building AgentFlow, run the following from the server account.
+
+```bash
+claude auth status
+AGENTFLOW_DOCKER_CLAUDE_LOGIN=1 npm start
+```
+
+This opt-in mode reads the current Claude Code login from macOS Keychain at each Claude agent launch. AgentFlow sends only the short-lived access token over standard input to the local `agentflow-sandbox:3.0` image. The refresh token stays on the Mac. **Processes in the container can read the access token.** Use only trusted projects, images and users. For an expired login, renew it on the Mac and retry. If your CLI stores credentials differently or you use a custom `CLAUDE_CONFIG_DIR`, use [Claude Code's documented setup-token flow](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) and set `CLAUDE_CODE_OAUTH_TOKEN` instead.
 
 For trusted local Codex projects, you can opt into sharing a file-based ChatGPT login. After building AgentFlow, run the following from the server account.
 

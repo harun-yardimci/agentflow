@@ -7,6 +7,7 @@ import { parseStdoutLine } from './control-protocol.js';
 import { getDb } from '../db/connection.js';
 import { getProviderKey, getModelCliFlag } from '../lib/provider-utils.js';
 import { getAdditionalWorkspaceDirs } from './codex-sandbox.js';
+import { claudeSandboxAuth, readClaudeLogin } from './claude-sandbox-auth.js';
 import {
   buildAgentContainerArgs,
   extractAllowedAgentSandboxEnv,
@@ -115,16 +116,22 @@ export class CLIExecutor implements BaseExecutor {
     let spawnCommand = template.command;
     let spawnArgs = args;
     let spawnEnv: Record<string, string | undefined> = { ...cleanEnv, ...input.env };
+    let claudeLogin: string | undefined;
 
     if (useAgentSandbox) {
       const containerName = `af_agent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const agentEnv = extractAllowedAgentSandboxEnv(template.command, { ...process.env, ...input.env });
+      const claudeAuth = template.command === 'claude' ? claudeSandboxAuth(agentEnv) : undefined;
+      if (claudeAuth === 'unsupported_profile') {
+        throw new Error('Claude Code authentication required. Use the default macOS profile or set CLAUDE_CODE_OAUTH_TOKEN.');
+      }
       const containerArgs = buildAgentContainerArgs({
         workingDir: input.workingDir,
         command: template.command,
         cliArgs: args,
         env: agentEnv,
         interactiveStdin: isInteractive || template.useStdin,
+        claudeLoginStdin: claudeAuth === 'keychain',
         containerName,
       });
       spawnCommand = 'docker';
@@ -134,6 +141,13 @@ export class CLIExecutor implements BaseExecutor {
         ...cleanEnv,
         ...agentEnv,
       };
+      if (claudeAuth === 'keychain') {
+        const login = await readClaudeLogin();
+        if (this.aborted) throw new Error('Aborted: sandbox startup cancelled');
+        claudeLogin = login.token;
+        delete spawnEnv.DOCKER_CONTEXT;
+        spawnEnv.DOCKER_HOST = login.endpoint;
+      }
       this.activeContainerName = containerName;
     }
 
@@ -354,6 +368,13 @@ export class CLIExecutor implements BaseExecutor {
       safetyTimer.unref();
 
       // --- Stdin handling ---
+      if (claudeLogin) {
+        // Docker can close the pipe on startup failure. Its exit code and stderr
+        // report that failure without exposing any of the data written here.
+        proc.stdin?.on('error', () => { /* handled by the process exit handler */ });
+        proc.stdin?.write(claudeLogin + '\n');
+        claudeLogin = undefined;
+      }
       if (isInteractive && proc.stdin) {
         // Interactive mode: keep stdin OPEN for control responses
         this.stdinWriter = proc.stdin;

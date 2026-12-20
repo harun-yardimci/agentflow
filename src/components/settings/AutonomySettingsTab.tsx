@@ -39,6 +39,14 @@ const CODEX_AUTH_HELP: Record<NonNullable<SandboxStatus['codexAuth']>, string> =
   missing_file: 'No usable Codex auth.json found. Run codex login with file storage or set CODEX_API_KEY.',
   unsupported_image: 'Sharing a Codex login requires agentflow-sandbox:3.0. Set CODEX_API_KEY for custom images.',
 };
+const CLAUDE_AUTH_HELP: Record<NonNullable<SandboxStatus['claudeAuth']>, string> = {
+  api_key: 'Claude Code will use the API key from the server environment.',
+  oauth_token: 'Claude Code will use the OAuth token from the server environment.',
+  keychain: 'Claude Code will request a short-lived access token from macOS Keychain at launch. Container processes can read it. Use trusted projects only.',
+  disabled: 'Set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY on the server. For trusted macOS projects, start AgentFlow with AGENTFLOW_DOCKER_CLAUDE_LOGIN=1.',
+  unsupported_profile: 'Sharing a Claude Code login requires the default macOS profile. Set CLAUDE_CODE_OAUTH_TOKEN for other profiles or platforms.',
+  unsupported_image: 'Sharing a Claude Code login requires agentflow-sandbox:3.0. Set CLAUDE_CODE_OAUTH_TOKEN for custom images.',
+};
 const PLAYBOOK_CATEGORIES: PlaybookCategory[] = ['lesson', 'style', 'fix', 'architecture', 'security'];
 
 export function AutonomySettingsTab({
@@ -696,10 +704,10 @@ export function AutonomySettingsTab({
               onChange={() => updateField('agent_sandbox_enabled', agentSandboxEnabled ? 'false' : 'true')}
             />
           </div>
-          {agentSandboxEnabled && sandboxStatus?.codexAuth && (
+          {agentSandboxEnabled && sandboxStatus && (
             <div className="space-y-1 text-xs text-zinc-400">
-              <p>{CODEX_AUTH_HELP[sandboxStatus.codexAuth]}</p>
-              <p>For Claude Code, set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY on the server.</p>
+              {sandboxStatus.codexAuth && <p>{CODEX_AUTH_HELP[sandboxStatus.codexAuth]}</p>}
+              {sandboxStatus.claudeAuth && <p>{CLAUDE_AUTH_HELP[sandboxStatus.claudeAuth]}</p>}
             </div>
           )}
 
