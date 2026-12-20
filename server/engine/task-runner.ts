@@ -3,7 +3,7 @@ import { existsSync } from 'fs';
 import { getDb } from '../db/connection.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { createExecutor, type ExecutorResult } from '../executor/index.js';
-import { isAgentSandboxEnabled } from '../executor/docker-sandbox.js';
+import { getDockerSandboxStatus, isAgentSandboxEnabled } from '../executor/docker-sandbox.js';
 import { CLI_TEMPLATES } from '../executor/cli-templates.js';
 import { getProviderKey } from '../lib/provider-utils.js';
 import { checkOutput } from '../safety/index.js';
@@ -19,6 +19,7 @@ import {
   type MergeResult,
 } from './worktree-manager.js';
 import { eventBus } from './event-bus.js';
+import { deferDockerJob } from './durable-queue.js';
 import { workerPool } from './worker-pool.js';
 import {
   archiveInheritedFollowUpsForParent,
@@ -2017,6 +2018,31 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
   let stderrBuffer = '';
   let flushTimer: ReturnType<typeof setInterval> | null = null;
   let controlPollTimer: ReturnType<typeof setInterval> | null = null;
+  const dockerAgent = executor.type === 'cli' && isAgentSandboxEnabled();
+  let executorReturned = false;
+
+  const waitForDocker = async (result: ExecutorResult): Promise<boolean> => {
+    // Docker can return an ordinary CLI exit code and no daemon error on disconnect.
+    // Probe the engine directly instead of interpreting agent-controlled output.
+    if (!dockerAgent) return false;
+    const status = await getDockerSandboxStatus(true);
+    if (runSignal?.aborted) {
+      completeExecutionRun(runId, result, 'interrupted', 'Execution interrupted');
+      return true;
+    }
+    if (status.available) return false;
+    return db.transaction(() => {
+      if (!deferDockerJob(taskId, runId)) return false;
+      const reason = 'Docker unavailable — waiting for the engine to resume';
+      completeExecutionRun(runId, result, 'interrupted', reason);
+      refreshTaskUsageMetrics(taskId, db);
+      setCycleStatus(cycle.id, 'queued');
+      insertLog.run(task.pipeline_id, logTimestamp(), 'warning', `'${task.name}' — ${reason}`);
+      recalcPipelineStatus(task.pipeline_id);
+      return true;
+    }).immediate();
+  };
+
   const conversationState = createIncrementalConversationState(runId);
   const flushLiveState = () => {
     flushOutput(runId, stdoutBuffer, stderrBuffer, startTime);
@@ -2217,6 +2243,7 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       onControlRequest,
     );
 
+    executorReturned = true;
     if (flushTimer) clearInterval(flushTimer);
     if (controlPollTimer) clearInterval(controlPollTimer);
     finalizeIncrementalConversation(conversationState, {
@@ -2899,6 +2926,7 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       const isAborted = normalizedError.startsWith('aborted:') ||
         normalizedError.includes('aborted by user');
       const isTimeout = !isAborted && errorMsg.startsWith('TIMEOUT:');
+      if (!isAborted && await waitForDocker(result)) return;
       const wasSteered = isAborted && workerPool.consumeSteering(taskId);
       const runStatus = isAborted
         ? (workerPool.isShuttingDown() || wasSteered ? 'interrupted' : 'aborted')
@@ -3004,6 +3032,11 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
     const isAborted = normalizedError.startsWith('aborted:') ||
       normalizedError.includes('aborted by user');
     const isTimeout = !isAborted && (errorMsg.includes('timeout') || errorMsg.includes('TIMEOUT'));
+
+    if (!isAborted && !executorReturned && await waitForDocker({
+      output: stdoutBuffer, exitCode: -1, tokens: 0, durationMs: Date.now() - startTime,
+      stderr: errorMsg, artifacts: [],
+    })) return;
 
     const wasSteered = isAborted && workerPool.consumeSteering(taskId);
     completeExecutionRun(runId, {

@@ -7,10 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTables } from '../server/db/schema.js';
 import { seedDatabase } from '../server/db/seed.js';
 import { CLIExecutor } from '../server/executor/cli-executor.js';
+import * as agentContainer from '../server/executor/agent-container.js';
 import * as sandbox from '../server/executor/docker-sandbox.js';
 import { workerPool } from '../server/engine/worker-pool.js';
 import { eventBus } from '../server/engine/event-bus.js';
-import { claimDurableLease, recoverDurableQueue } from '../server/engine/durable-queue.js';
+import {
+  claimDurableLease, recoverDurableQueue, startDurableQueueHeartbeat, stopDurableQueueHeartbeat,
+} from '../server/engine/durable-queue.js';
 import { enforcePipelineBudget } from '../server/engine/budget-guard.js';
 import { evaluateSupervisorRecovery } from '../server/engine/director-service.js';
 import { captureTaskCheckpoint, rollbackTaskToCheckpoint } from '../server/services/checkpoint-service.js';
@@ -339,6 +342,127 @@ esac
     archiveTask('a');
     expect(enforcePipelineBudget('p')).toMatchObject({ allowed: false, status: { spentUsd: 11 } });
     expect(getPipeline('p').totalCostUsd).toBe(11);
+  });
+});
+
+describe('Docker outage recovery', () => {
+  const failure = { ...success, exitCode: 1, stderr: 'Reading additional input from stdin' };
+
+  function sandboxStatus(available: boolean) {
+    return {
+      ...sandbox.getSandboxConfig(), codexAuth: 'disabled' as const, claudeAuth: 'disabled' as const,
+      available, agentImageReady: available, dockerfilePresent: true, dockerVersion: null,
+    };
+  }
+
+  beforeEach(() => {
+    db.exec(`
+      INSERT OR REPLACE INTO settings(key,value) VALUES ('agent_sandbox_enabled','true');
+      UPDATE tasks SET model='codex:gpt-6.2-sol', auto_retry=1, max_retries=2, max_iterations=1;
+    `);
+  });
+
+  it.each(['exit', 'startup'])('keeps an interrupted job pending without spending retries (%s)', async (phase) => {
+    const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(sandboxStatus(false));
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(success);
+    if (phase === 'exit') cli.mockResolvedValueOnce(failure);
+    else cli.mockRejectedValueOnce(new Error('Agent sandbox requires Docker: offline'));
+    startPipeline('p');
+    await idle();
+    expect(db.prepare('SELECT status,retry_count,iteration FROM tasks').get())
+      .toEqual({ status: 'queued', retry_count: 0, iteration: 0 });
+    expect(db.prepare('SELECT status FROM execution_runs').pluck().all()).toEqual(['interrupted']);
+    expect(db.prepare('SELECT status,lease_owner FROM durable_queue').all()).toEqual([{ status: 'pending', lease_owner: null }]);
+    expect(db.prepare("SELECT count(*) FROM events WHERE event_type IN ('task:auto_retry','task:failed')").pluck().get()).toBe(0);
+    const resume = vi.fn(startPipeline);
+    await recoverDurableQueue({ startupMode: true, resumePipeline: resume });
+    expect(resume).not.toHaveBeenCalled();
+    expect(claimDurableLease('a')).toBe(false);
+    expect(startPipeline('p')).toMatchObject({ started: [], blocked: expect.stringContaining('Docker') });
+    expect(cli).toHaveBeenCalledTimes(1);
+
+    check.mockResolvedValue(sandboxStatus(true));
+    const report = await recoverDurableQueue({ resumePipeline: resume });
+    await idle();
+    expect(report.resumedTaskIds).toEqual(['a']);
+    expect(check).toHaveBeenCalledWith(true);
+    expect(cli).toHaveBeenCalledTimes(2);
+    expect(db.prepare('SELECT status,attempts FROM durable_queue').all()).toEqual([{ status: 'completed', attempts: 2 }]);
+    expect(state()).toMatchObject({ status: 'completed' });
+  });
+
+  it('does not resume after pause while the engine is unavailable', async () => {
+    const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(sandboxStatus(false));
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(failure);
+    startPipeline('p');
+    await idle();
+    pausePipeline('p');
+    check.mockResolvedValue(sandboxStatus(true));
+    await recoverDurableQueue({ resumePipeline: startPipeline });
+    expect(pipeline()).toBe('paused');
+    expect(cli).toHaveBeenCalledTimes(1);
+    expect(db.prepare('SELECT status FROM durable_queue').pluck().all()).toEqual(['cancelled']);
+  });
+
+  it('polls without stale leases and fences the previous container before automatic resume', async () => {
+    const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(sandboxStatus(false));
+    const container = { id: 'c'.repeat(64), engineId: 'original' };
+    const cleanup = vi.spyOn(agentContainer, 'removeInterruptedAgent')
+      .mockRejectedValueOnce(new Error('Previous Docker agent still present'))
+      .mockResolvedValue(undefined);
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockImplementation(async input => {
+      db.prepare('UPDATE execution_runs SET metadata_json = ? WHERE id = ?')
+        .run(JSON.stringify({ agentContainer: container }), input.runId);
+      return { ...failure, exitCode: 125 };
+    });
+    startPipeline('p');
+    await idle();
+    // Checking Docker must not dispatch unrelated jobs that are already pending.
+    db.exec(`
+      INSERT INTO pipelines(id,name,created) VALUES('other','Other','now');
+      INSERT INTO tasks(id,pipeline_id,name,agent_id) VALUES('b','other','B','developer');
+      INSERT INTO durable_queue(id,task_id,pipeline_id,status,available_at,created_at,updated_at)
+      VALUES('q_other','b','other','pending','now','now','now');
+    `);
+    const resume = vi.fn(() => ({ started: ['a'] }));
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      startDurableQueueHeartbeat(() => [], resume);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(cleanup).not.toHaveBeenCalled();
+      check.mockResolvedValue(sandboxStatus(true));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(cleanup).toHaveBeenCalledWith(cli.mock.calls[0][0].runId, container, expect.any(Function));
+      expect(resume).not.toHaveBeenCalled();
+      expect(claimDurableLease('a')).toBe(false);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(resume).toHaveBeenCalledExactlyOnceWith('p');
+      expect(claimDurableLease('a')).toBe(true);
+    } finally {
+      stopDurableQueueHeartbeat();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps ordinary task retries when the engine is reachable and records each outcome', async () => {
+    db.exec('UPDATE tasks SET max_iterations=4');
+    vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(sandboxStatus(true));
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValueOnce(failure).mockResolvedValue(success);
+    startPipeline('p');
+    await idle();
+    expect(cli).toHaveBeenCalledTimes(2);
+    expect(db.prepare('SELECT status FROM durable_queue ORDER BY rowid').pluck().all()).toEqual(['failed', 'completed']);
+    expect(state()).toMatchObject({ status: 'completed' });
+  });
+
+  it('records a durable failure when a CLI fails on a healthy engine without throwing', async () => {
+    db.exec("UPDATE tasks SET auto_retry=0");
+    vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(sandboxStatus(true));
+    vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue({ ...failure, exitCode: 125 });
+    startPipeline('p');
+    await idle();
+    expect(state()).toMatchObject({ status: 'failed' });
+    expect(db.prepare('SELECT status FROM durable_queue').pluck().all()).toEqual(['failed']);
   });
 });
 

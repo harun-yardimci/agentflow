@@ -457,6 +457,7 @@ const SCHEMA = `
     priority INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 3,
+    docker_wait_run_id TEXT,
     lease_owner TEXT,
     leased_at TEXT,
     heartbeat_at TEXT,

@@ -58,10 +58,15 @@ export function startPipeline(pipelineId: string): { started: string[]; pending:
   const started: string[] = [];
   const pending: string[] = [];
   const skippedIds: string[] = [];
+  let dockerWaitCount = 0;
 
   const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
 
   const run = db.transaction(() => {
+    const waitingForDocker = new Set(db.prepare(
+      "SELECT task_id FROM durable_queue WHERE pipeline_id = ? AND status = 'pending' AND docker_wait_run_id IS NOT NULL",
+    ).pluck().all(pipelineId));
+    dockerWaitCount = waitingForDocker.size;
     // Process in rounds to handle cascading skips
     let changed = true;
     const processed = new Set<string>();
@@ -79,7 +84,7 @@ export function startPipeline(pipelineId: string): { started: string[]; pending:
             `'${task.name}' recovered from pending_requeue → queued`);
         }
 
-        if (task.status !== 'queued' || processed.has(task.id)) continue;
+        if (task.status !== 'queued' || processed.has(task.id) || waitingForDocker.has(task.id)) continue;
 
         const taskDeps = allDeps.filter((d) => d.task_id === task.id);
 
@@ -183,6 +188,8 @@ export function startPipeline(pipelineId: string): { started: string[]; pending:
       blocked = `${failedTasks.length} failed task(s) blocking the pipeline: ${names}. Retry them to continue.`;
     } else if (runningTasks.length > 0) {
       blocked = `${runningTasks.length} task(s) already running.`;
+    } else if (dockerWaitCount) {
+      blocked = `${dockerWaitCount} task(s) waiting for Docker to become available.`;
     } else {
       const queuedWithBlockedDeps = tasks.filter((t) => t.status === 'queued');
       if (queuedWithBlockedDeps.length > 0) {

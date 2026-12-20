@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { getDockerSandboxStatus } from '../executor/docker-sandbox.js';
 import { removeInterruptedAgent } from '../executor/agent-container.js';
 import { getDb } from '../db/connection.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
@@ -202,7 +203,7 @@ export function claimDurableLease(taskId: string, pipelineId?: string, taskName?
               heartbeat_at = ?,
               attempts = CASE WHEN status = 'pending' THEN attempts + 1 ELSE attempts END,
               updated_at = ?
-          WHERE id = ? AND (status = 'pending' OR lease_owner = ?)
+          WHERE id = ? AND docker_wait_run_id IS NULL AND (status = 'pending' OR lease_owner = ?)
         `).run(LEASE_OWNER, now, now, now, existing.id, LEASE_OWNER);
         return res.changes > 0;
       }
@@ -218,7 +219,7 @@ export function claimDurableLease(taskId: string, pipelineId?: string, taskName?
                 heartbeat_at = ?,
                 attempts = 1,
                 updated_at = ?
-            WHERE id = ? AND status = 'pending'
+            WHERE id = ? AND status = 'pending' AND docker_wait_run_id IS NULL
           `).run(LEASE_OWNER, now, now, now, created.id);
           return res.changes > 0;
         }
@@ -251,6 +252,65 @@ export function refreshDurableHeartbeats(activeTaskIds: string[]): number {
   }
 }
 
+/** Release the worker slot, but keep the same durable job until the daemon can be verified. */
+export function deferDockerJob(taskId: string, runId: string): boolean {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const result = db.prepare(`
+    UPDATE durable_queue
+    SET status = 'pending', lease_owner = NULL, leased_at = NULL, heartbeat_at = NULL,
+        docker_wait_run_id = ?, last_error = 'Waiting for Docker', updated_at = ?
+    WHERE task_id = ? AND status = 'leased' AND lease_owner = ?
+      AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'running' AND current_run_id = ?)
+  `).run(runId, now, taskId, LEASE_OWNER, taskId, runId);
+  if (!result.changes) return false;
+  db.prepare(`
+    UPDATE tasks SET status = 'queued', iteration = MAX(0, iteration - 1), current_run_id = NULL
+    WHERE id = ?
+  `).run(taskId);
+  return true;
+}
+
+interface DockerWait {
+  id: string;
+  pipeline_id: string;
+  task_id: string;
+  run_id: string;
+  container: string | null;
+}
+
+async function checkDockerWaits(active: Set<string>): Promise<DockerWait[]> {
+  const db = getDb();
+  const waiting = db.prepare(`
+    SELECT q.id, q.pipeline_id, q.task_id, r.id AS run_id, json_extract(r.metadata_json, '$.agentContainer') AS container
+    FROM durable_queue q
+    JOIN execution_runs r ON r.id = q.docker_wait_run_id AND r.task_id = q.task_id AND r.status = 'interrupted'
+    JOIN tasks t ON t.id = q.task_id
+    JOIN pipelines p ON p.id = q.pipeline_id
+    WHERE q.status = 'pending' AND t.status = 'queued' AND t.archived_at IS NULL AND p.status != 'paused'
+  `).all() as DockerWait[];
+  if (!waiting.length) return [];
+  const status = await getDockerSandboxStatus(true);
+  if (!status.agentSandboxEnabled || !status.available || !status.agentImageReady) return [];
+
+  // A disconnected client does not prove that its agent stopped (e.g. Docker live restore).
+  const pending = db.prepare("SELECT 1 FROM durable_queue WHERE id = ? AND status = 'pending' AND docker_wait_run_id = ?");
+  const ready: DockerWait[] = [];
+  await Promise.all(waiting.map(async job => {
+    if (active.has(job.task_id)) return;
+    try {
+      if (job.container) {
+        await removeInterruptedAgent(job.run_id, JSON.parse(job.container), () =>
+          !!pending.get(job.id, job.run_id));
+      }
+      ready.push(job);
+    } catch (err) {
+      console.warn(`[DurableQueue] Still waiting for Docker on ${job.run_id}:`, (err as Error).message);
+    }
+  }));
+  return ready;
+}
+
 /** Mark a durable job completed, failed, or cancelled */
 export function finishDurableJob(
   taskId: string,
@@ -260,13 +320,22 @@ export function finishDurableJob(
   try {
     const db = getDb();
     const now = new Date().toISOString();
+    // runTask handles many failures internally. A resolved Promise is not a successful task.
+    // Only cancellation can close a job while it waits for Docker.
     db.prepare(`
       UPDATE durable_queue
-      SET status = ?,
-          last_error = COALESCE(?, last_error),
-          updated_at = ?
-      WHERE task_id = ? AND (status = 'pending' OR (status = 'leased' AND lease_owner = ?))
-    `).run(status, errorMessage ? errorMessage.slice(0, 1000) : null, now, taskId, LEASE_OWNER);
+      SET status = CASE WHEN ? = 'completed' AND EXISTS (
+            SELECT 1 FROM tasks t LEFT JOIN execution_runs r ON r.id = t.current_run_id
+            WHERE t.id = durable_queue.task_id AND (
+              t.status IN ('failed','blocked','rejected','auth_required')
+              OR (t.status = 'queued' AND r.status IN ('failed','timeout'))
+            )
+          ) THEN 'failed' ELSE ? END,
+          last_error = COALESCE(?, last_error), updated_at = ?
+      WHERE task_id = ? AND
+        ((status = 'pending' AND (docker_wait_run_id IS NULL OR ? = 'cancelled'))
+         OR (status = 'leased' AND lease_owner = ?))
+    `).run(status, status, errorMessage?.slice(0, 1000) ?? null, now, taskId, status, LEASE_OWNER);
   } catch {
     // Non-fatal
   }
@@ -364,6 +433,8 @@ export async function recoverDurableQueue(options?: {
   activeTaskIds?: Set<string>;
   autoResume?: boolean;
   startupMode?: boolean;
+  /** A Docker health poll must not dispatch pending jobs from unrelated pipelines. */
+  dockerOnly?: boolean;
   resumePipeline?: (pipelineId: string) => { started: string[] };
 }): Promise<QueueRecoveryReport> {
   const db = getDb();
@@ -380,6 +451,10 @@ export async function recoverDurableQueue(options?: {
   const exhaustedTaskIds = new Set<string>();
   const resumedTaskIds: string[] = [];
 
+  const readyDockerJobs = await checkDockerWaits(activeSet);
+  if (options?.dockerOnly && !readyDockerJobs.length) {
+    return { recoveredTasks, expiredLeases, requeuedPipelines: [], resumedTaskIds };
+  }
   const freshLeaseCheck = db.prepare(`
     SELECT lease_owner FROM durable_queue
     WHERE task_id = ? AND status = 'leased'
@@ -411,7 +486,8 @@ export async function recoverDurableQueue(options?: {
   const trackedRuns = () => tracked.all() as Array<{ id: string; task_id: string; container: string }>;
   const cleared = new Set<string>();
   const stillRunning = db.prepare("SELECT 1 FROM execution_runs WHERE id = ? AND status = 'running'");
-  await Promise.all(trackedRuns().map(async (run) => {
+  const orphanCandidates = options?.dockerOnly ? [] : trackedRuns();
+  await Promise.all(orphanCandidates.map(async (run) => {
     if (!canReclaim(run.task_id)) return;
     try {
       await removeInterruptedAgent(run.id, JSON.parse(run.container), () =>
@@ -427,6 +503,21 @@ export async function recoverDurableQueue(options?: {
 
     // Re-read under the lock to include any runs registered during Docker cleanup.
     const blockedTasks = new Set(trackedRuns().filter(r => !cleared.has(r.id)).map(r => r.task_id));
+
+    const releaseDockerJob = db.prepare(`
+      UPDATE durable_queue SET docker_wait_run_id = NULL, last_error = NULL, available_at = ?, updated_at = ?
+      WHERE id = ? AND status = 'pending' AND docker_wait_run_id = ?
+        AND EXISTS (SELECT 1 FROM tasks WHERE id = durable_queue.task_id AND status = 'queued' AND archived_at IS NULL)
+        AND EXISTS (SELECT 1 FROM pipelines WHERE id = durable_queue.pipeline_id AND status != 'paused')
+    `);
+    for (const job of readyDockerJobs) {
+      if (blockedTasks.has(job.task_id)) continue;
+      if (releaseDockerJob.run(now, now, job.id, job.run_id).changes) {
+        recoveredTasks++;
+        affectedPipelines.add(job.pipeline_id);
+      }
+    }
+    if (options?.dockerOnly) return;
 
     // 0. Reconcile zombie pending/leased durable_queue rows whose task already terminated or was deleted
     const openQueueRows = db
@@ -561,7 +652,7 @@ export async function recoverDurableQueue(options?: {
 
     // Also include pipelines that still have pending durable_queue jobs
     const pendingPipelines = db
-      .prepare("SELECT DISTINCT pipeline_id FROM durable_queue WHERE status = 'pending'")
+      .prepare("SELECT DISTINCT pipeline_id FROM durable_queue WHERE status = 'pending' AND docker_wait_run_id IS NULL")
       .all() as Array<{ pipeline_id: string }>;
     for (const p of pendingPipelines) {
       affectedPipelines.add(p.pipeline_id);
@@ -609,8 +700,7 @@ export async function recoverDurableQueue(options?: {
 }
 
 /**
- * Start periodic lease heartbeats for currently running jobs + a 60s live watchdog
- * that automatically reclaims stale external leases during long-running sessions.
+ * Poll Docker waits on each heartbeat and reclaim stale external leases every fourth tick.
  */
 export function startDurableQueueHeartbeat(
   getActiveTaskIds: () => string[],
@@ -618,24 +708,23 @@ export function startDurableQueueHeartbeat(
 ): void {
   stopDurableQueueHeartbeat();
   let tick = 0;
+  let recovering = false;
   heartbeatTimer = setInterval(async () => {
     const activeIds = getActiveTaskIds();
     refreshDurableHeartbeats(activeIds);
     tick += 1;
-    // Every 4th tick (~60s): check for stale leases from crashed/hung external workers
-    if (tick % 4 === 0) {
-      try {
-        const status = getDurableQueueStatus(DEFAULT_STALE_LEASE_MS);
-        if (status.staleLeaseCount > 0) {
-          await recoverDurableQueue({
-            staleThresholdMs: DEFAULT_STALE_LEASE_MS,
-            activeTaskIds: new Set(activeIds),
-            startupMode: false,
-            resumePipeline,
-          });
-        }
-      } catch { /* non-fatal watchdog tick */ }
-    }
+    if (recovering) return;
+    recovering = true;
+    try {
+      const waiting = getDb().prepare(
+        "SELECT 1 FROM durable_queue WHERE status = 'pending' AND docker_wait_run_id IS NOT NULL LIMIT 1",
+      ).get();
+      const stale = tick % 4 === 0 && getDurableQueueStatus().staleLeaseCount > 0;
+      if (waiting || stale) {
+        await recoverDurableQueue({ activeTaskIds: new Set(activeIds), resumePipeline, dockerOnly: !stale });
+      }
+    } catch { /* non-fatal watchdog tick */ }
+    finally { recovering = false; }
   }, HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref?.();
 }

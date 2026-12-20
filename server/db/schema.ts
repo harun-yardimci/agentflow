@@ -1235,6 +1235,10 @@ export function createTables(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_eval_runs_created ON eval_runs(created_at DESC);
   `);
 
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('durable_queue') WHERE name = 'docker_wait_run_id'").get()) {
+    db.exec('ALTER TABLE durable_queue ADD COLUMN docker_wait_run_id TEXT');
+  }
+
   // Migration: backfill task_cycles and execution_runs.cycle_id for older data.
   try {
     const taskRows = db.prepare('SELECT id, created_at FROM tasks').all() as { id: string; created_at: string | null }[];
