@@ -80,6 +80,21 @@ npm run mcp           # MCP server over stdio
 npm start             # Production server (from source)
 ```
 
+### Authenticate Docker agents
+
+Build the agent image with `npm run sandbox:build`, then enable **Agent-Level Container Sandbox** in **Settings → Autonomy & Guardrails**. Select CLI mode for the provider. Enable the separate gate sandbox to run verification commands in Docker too.
+
+For API authentication, set the selected CLI's environment variables before starting AgentFlow. Codex uses `CODEX_API_KEY` or `OPENAI_API_KEY`. Claude Code uses `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. Host keychain sessions stay on the host.
+
+For trusted local Codex projects, you can opt into sharing a file-based ChatGPT login. After building AgentFlow, run the following from the server account.
+
+```bash
+codex login status
+AGENTFLOW_DOCKER_CODEX_LOGIN=1 npm start
+```
+
+This mounts only `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) read-only into Codex containers using the local `agentflow-sandbox:3.0` image. **Processes inside the agent can read the credentials.** Use this only with a trusted Docker daemon, image, projects and users. Login sharing is off by default and API keys take priority. Verification containers receive no login mount. If the login expires, renew it on the host with `codex login` and retry the task.
+
 ## Supported Agent CLIs
 
 - **Claude Code:** `npm install -g @anthropic-ai/claude-code`

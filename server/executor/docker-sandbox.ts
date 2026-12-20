@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { getDb } from '../db/connection.js';
 import { resolvePackageRoot } from '../lib/runtime-paths.js';
@@ -20,20 +21,15 @@ export interface SandboxConfig {
   cpuLimit: string;
 }
 
-/** Strictly allowlisted env vars forwarded into an Agent-Level Docker Sandbox (never dump full host env) */
-const ALLOWED_AGENT_SANDBOX_ENV_KEYS = [
-  'ANTHROPIC_API_KEY',
-  'OPENAI_API_KEY',
-  'GEMINI_API_KEY',
-  'GOOGLE_API_KEY',
-  'ANTIGRAVITY_API_KEY',
-  'CLAUDE_CODE_OAUTH_TOKEN',
-  'CODEX_API_KEY',
-  'CI',
-  'TERM',
-];
+const AGENT_CREDENTIALS = new Map<string, string[]>([
+  ['claude', ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']],
+  ['codex', ['CODEX_API_KEY', 'OPENAI_API_KEY']],
+  ['gemini', ['GEMINI_API_KEY', 'GOOGLE_API_KEY']],
+  ['agy', ['ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY']],
+]);
 
 export interface SandboxStatus extends SandboxConfig {
+  codexAuth: 'api_key' | 'login_file' | 'disabled' | 'missing_file' | 'unsupported_image';
   available: boolean;
   dockerVersion: string | null;
   agentImageReady: boolean;
@@ -120,16 +116,40 @@ export function resolveSafeNodeModulesMount(absWorkDir: string): string | null {
 
 /** Extract only explicitly allowlisted LLM API credential env vars for spawning Docker safely */
 export function extractAllowedAgentSandboxEnv(
+  command: string,
   sourceEnv: Record<string, string | undefined> = process.env,
 ): Record<string, string> {
   const picked: Record<string, string> = {};
-  for (const key of ALLOWED_AGENT_SANDBOX_ENV_KEYS) {
+  for (const key of ['CI', 'TERM', ...(AGENT_CREDENTIALS.get(command) ?? [])]) {
     const val = sourceEnv[key];
-    if (typeof val === 'string' && val.length > 0) {
+    if (val?.trim()) {
       picked[key] = val;
     }
   }
+  // codex exec accepts CODEX_API_KEY for non-interactive runs.
+  if (command === 'codex' && picked.OPENAI_API_KEY) {
+    picked.CODEX_API_KEY ??= picked.OPENAI_API_KEY;
+    delete picked.OPENAI_API_KEY;
+  }
   return picked;
+}
+
+/** Only the server operator can opt in or choose the login location. Never read token contents. */
+function resolveCodexAuth(image: string, env: Record<string, string | undefined>): {
+  mode: SandboxStatus['codexAuth']; file?: string;
+} {
+  if (env.CODEX_API_KEY?.trim() || env.OPENAI_API_KEY?.trim()) return { mode: 'api_key' };
+  if (process.env.AGENTFLOW_DOCKER_CODEX_LOGIN !== '1') return { mode: 'disabled' };
+  if (image !== DEFAULT_AGENT_SANDBOX_IMAGE) return { mode: 'unsupported_image' };
+  const home = process.env.CODEX_HOME || join(homedir(), '.codex');
+  const file = join(home, 'auth.json');
+  if (isAbsolute(home) && !UNSAFE_MOUNT_CHARS_RE.test(file)) {
+    try {
+      const info = lstatSync(file);
+      if (info.isFile() && info.size > 0) return { mode: 'login_file', file };
+    } catch { /* Missing or inaccessible login file. */ }
+  }
+  return { mode: 'missing_file' };
 }
 
 function readSetting(key: string): string | undefined {
@@ -184,6 +204,7 @@ let cachedDockerCheck: {
 
 export async function getDockerSandboxStatus(forceRefresh = false): Promise<SandboxStatus> {
   const config = getSandboxConfig();
+  const codexAuth = resolveCodexAuth(config.agentImage, process.env).mode;
   const dockerfilePresent = existsSync(resolveSandboxDockerfilePath());
   const now = Date.now();
 
@@ -195,6 +216,7 @@ export async function getDockerSandboxStatus(forceRefresh = false): Promise<Sand
   ) {
     return {
       ...config,
+      codexAuth,
       available: cachedDockerCheck.available,
       dockerVersion: cachedDockerCheck.version,
       agentImageReady: cachedDockerCheck.agentImageReady,
@@ -239,6 +261,7 @@ export async function getDockerSandboxStatus(forceRefresh = false): Promise<Sand
 
   return {
     ...config,
+    codexAuth,
     available: cachedDockerCheck.available,
     dockerVersion: cachedDockerCheck.version,
     agentImageReady: cachedDockerCheck.agentImageReady,
@@ -401,7 +424,7 @@ export function buildDockerRunArgs(options: {
  * AgentFlow 3.0 Agent-Level Docker Sandbox:
  * Builds hardened `docker run` args for executing a coding CLI agent (`claude`, `codex`,
  * `gemini`, `agy`) inside an isolated ephemeral container mounted strictly to the task's
- * worktree, passing ONLY explicitly allowlisted LLM credential env vars (zero host secret leakage).
+ * worktree. Credentials are scoped to the selected CLI.
  */
 export function buildAgentContainerArgs(options: {
   workingDir: string;
@@ -497,11 +520,26 @@ export function buildAgentContainerArgs(options: {
 
   // Forward ONLY allowlisted API credential key NAMES (`-e KEY`, never `-e KEY=SECRET` in argv!)
   // Docker inherits the secret value directly from the spawned process environment, keeping `ps aux` clean.
-  const sourceEnv = options.env ?? process.env;
-  for (const key of ALLOWED_AGENT_SANDBOX_ENV_KEYS) {
-    const val = sourceEnv[key];
-    if (typeof val === 'string' && val.length > 0) {
-      dockerArgs.push('-e', key);
+  const env = extractAllowedAgentSandboxEnv(options.command, options.env);
+  for (const key of Object.keys(env)) dockerArgs.push('-e', key);
+
+  if (options.command === 'codex') {
+    const auth = resolveCodexAuth(image, env);
+    if (auth.mode === 'unsupported_image') {
+      throw new Error('Codex login sharing requires the default AgentFlow sandbox image. Use CODEX_API_KEY for custom images.');
+    }
+    if (auth.mode === 'missing_file') {
+      throw new Error('Codex authentication required. Run codex login with file storage or set CODEX_API_KEY.');
+    }
+    // Keep the CLI state writable and disposable, outside /tmp for Codex helper binaries.
+    const uid = process.getuid?.() ?? 1000;
+    const gid = process.getgid?.() ?? 1000;
+    dockerArgs.push(
+      '--tmpfs', `/run/codex:rw,nosuid,nodev,size=128m,uid=${uid},gid=${gid},mode=0700`,
+      '-e', 'CODEX_HOME=/run/codex',
+    );
+    if (auth.file) {
+      dockerArgs.push('--pull=never', '--mount', `type=bind,source=${auth.file},target=/run/codex/auth.json,readonly`);
     }
   }
 

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -65,6 +65,77 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+describe('Docker agent authentication', () => {
+  let home: string;
+  const args = (command = 'codex', env: Record<string, string> = {}) =>
+    sandbox.buildAgentContainerArgs({ workingDir: dir, command, cliArgs: [], env });
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'af-test-login-'));
+    vi.stubEnv('CODEX_HOME', home);
+    vi.stubEnv('AGENTFLOW_DOCKER_CODEX_LOGIN', '1');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('mounts only the login file read-only for Codex and keeps other CLI state in memory', () => {
+    const file = join(home, 'auth.json');
+    writeFileSync(file, 'test-secret');
+    const run = args('codex', { CODEX_HOME: dir });
+    expect(run.filter((arg) => arg.includes(home))).toEqual([
+      `type=bind,source=${file},target=/run/codex/auth.json,readonly`,
+    ]);
+    expect(run).toContain('--pull=never');
+    expect(run).toContain('CODEX_HOME=/run/codex');
+    expect(run).toContainEqual(expect.stringMatching(/^\/run\/codex:rw,.*mode=0700$/));
+    expect(run.join(' ')).not.toContain('test-secret');
+    expect(args('claude').join(' ')).not.toContain(home);
+    expect(sandbox.buildDockerRunArgs({ workingDir: dir, shellCommand: 'true' }).join(' ')).not.toContain(home);
+  });
+
+  it('does not accept opt-in from task variables or the settings API', () => {
+    writeFileSync(join(home, 'auth.json'), 'test-secret');
+    vi.stubEnv('AGENTFLOW_DOCKER_CODEX_LOGIN', undefined);
+    db.exec("INSERT INTO settings(key,value) VALUES ('AGENTFLOW_DOCKER_CODEX_LOGIN','1')");
+    expect(args('codex', { AGENTFLOW_DOCKER_CODEX_LOGIN: '1' }).join(' ')).not.toContain('auth.json');
+  });
+
+  it('rejects absent, empty and symlinked login files and custom images', () => {
+    const file = join(home, 'auth.json');
+    expect(() => args()).toThrow(/codex login/);
+    writeFileSync(file, '');
+    expect(() => args()).toThrow(/codex login/);
+    rmSync(file);
+    writeFileSync(join(home, 'other'), 'test-secret');
+    symlinkSync(join(home, 'other'), file);
+    expect(() => args()).toThrow(/codex login/);
+    rmSync(file);
+    writeFileSync(file, 'test-secret');
+    db.exec("UPDATE settings SET value='custom:latest' WHERE key='agent_sandbox_image'");
+    expect(() => args()).toThrow(/default AgentFlow sandbox image/);
+  });
+
+  it('prefers explicit API keys, scopes them to each CLI and keeps values out of argv', () => {
+    const env = {
+      OPENAI_API_KEY: 'openai-test', ANTHROPIC_API_KEY: 'anthropic-test',
+      CLAUDE_CODE_OAUTH_TOKEN: 'claude-test', GEMINI_API_KEY: 'gemini-test', PRIVATE_VAR: 'other-test',
+    };
+    expect(sandbox.extractAllowedAgentSandboxEnv('codex', env)).toEqual({ CODEX_API_KEY: 'openai-test' });
+    expect(sandbox.extractAllowedAgentSandboxEnv('codex', { ...env, CODEX_API_KEY: 'explicit' }))
+      .toEqual({ CODEX_API_KEY: 'explicit' });
+    expect(sandbox.extractAllowedAgentSandboxEnv('claude', env))
+      .toEqual({ ANTHROPIC_API_KEY: 'anthropic-test', CLAUDE_CODE_OAUTH_TOKEN: 'claude-test' });
+    expect(sandbox.extractAllowedAgentSandboxEnv('gemini', env)).toEqual({ GEMINI_API_KEY: 'gemini-test' });
+    const run = args('codex', env);
+    expect(run).toContain('CODEX_API_KEY');
+    expect(run.join(' ')).not.toMatch(/auth\.json|ANTHROPIC|CLAUDE|GEMINI|PRIVATE_VAR/);
+    for (const secret of Object.values(env)) expect(run.join(' ')).not.toContain(secret);
+  });
+});
+
 describe('Workspace and execution boundaries', () => {
   it('refuses rollback after linked worktree cleanup without touching the primary checkout', () => {
     initRepo();
@@ -90,7 +161,7 @@ describe('Workspace and execution boundaries', () => {
 
   it('fails closed for unavailable Docker, missing image and invalid agent mounts', async () => {
     db.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('sandbox_enabled','true'),('agent_sandbox_enabled','true')");
-    const status = { ...sandbox.getSandboxConfig(), available: false, agentImageReady: false, dockerfilePresent: true, dockerVersion: null };
+    const status = { ...sandbox.getSandboxConfig(), codexAuth: 'disabled' as const, available: false, agentImageReady: false, dockerfilePresent: true, dockerVersion: null };
     const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(status);
     const input = { workingDir: dir, model: 'claude:sonnet', prompt: 'test', timeoutMs: 1000 };
     // No external CLI should be reachable even if the guard regresses.

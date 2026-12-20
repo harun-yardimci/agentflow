@@ -80,7 +80,7 @@ export function formatMessage(event: NotifyEvent, data: EventMap[NotifyEvent & k
       const d = data as EventMap['task:auth_required'];
       return {
         emoji: '🔑',
-        text: `Task "${d.taskName}" needs re-auth\n• Provider: ${d.provider}\n• ${d.provider} session expired/invalid — re-login in your terminal, then retry the task`,
+        text: `Task "${d.taskName}" needs re-auth\n• Provider: ${d.provider}\n• Check Docker agent credentials or renew the local login, then retry the task`,
       };
     }
     case 'task:blocked': {

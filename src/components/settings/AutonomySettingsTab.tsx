@@ -32,6 +32,13 @@ interface AutonomySettingsTabProps {
 }
 
 const POLICY_ACTIONS: PolicyAction[] = ['allow', 'warn', 'require_approval', 'block'];
+const CODEX_AUTH_HELP: Record<NonNullable<SandboxStatus['codexAuth']>, string> = {
+  api_key: 'Codex will use the API key from the server environment.',
+  login_file: 'Codex will mount your login file read-only. Container processes can read it. Use trusted projects only.',
+  disabled: 'Set CODEX_API_KEY or start AgentFlow with AGENTFLOW_DOCKER_CODEX_LOGIN=1 to share a local Codex login with trusted projects.',
+  missing_file: 'No usable Codex auth.json found. Run codex login with file storage or set CODEX_API_KEY.',
+  unsupported_image: 'Sharing a Codex login requires agentflow-sandbox:3.0. Set CODEX_API_KEY for custom images.',
+};
 const PLAYBOOK_CATEGORIES: PlaybookCategory[] = ['lesson', 'style', 'fix', 'architecture', 'security'];
 
 export function AutonomySettingsTab({
@@ -622,7 +629,7 @@ export function AutonomySettingsTab({
             <div>
               <h3 className="text-sm font-semibold text-white">Ephemeral Docker Sandbox</h3>
               <p className="mt-0.5 text-xs text-zinc-400">
-                Runs shell verification commands inside disposable hardened containers (--cap-drop ALL, --read-only /tmp tmpfs, CPU/RAM/network limits). Falls back cleanly to host worktree if Docker is offline.
+                Runs verification commands in disposable containers with CPU, memory and network limits. Verification stops if Docker is unavailable.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -689,6 +696,12 @@ export function AutonomySettingsTab({
               onChange={() => updateField('agent_sandbox_enabled', agentSandboxEnabled ? 'false' : 'true')}
             />
           </div>
+          {agentSandboxEnabled && sandboxStatus?.codexAuth && (
+            <div className="space-y-1 text-xs text-zinc-400">
+              <p>{CODEX_AUTH_HELP[sandboxStatus.codexAuth]}</p>
+              <p>For Claude Code, set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY on the server.</p>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
             <div>

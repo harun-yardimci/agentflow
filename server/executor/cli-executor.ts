@@ -118,12 +118,12 @@ export class CLIExecutor implements BaseExecutor {
 
     if (useAgentSandbox) {
       const containerName = `af_agent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const mergedSecretEnv = { ...process.env, ...input.env };
+      const agentEnv = extractAllowedAgentSandboxEnv(template.command, { ...process.env, ...input.env });
       const containerArgs = buildAgentContainerArgs({
         workingDir: input.workingDir,
         command: template.command,
         cliArgs: args,
-        env: mergedSecretEnv,
+        env: agentEnv,
         interactiveStdin: isInteractive || template.useStdin,
         containerName,
       });
@@ -132,7 +132,7 @@ export class CLIExecutor implements BaseExecutor {
       // Provide allowlisted keys strictly in child env so `docker run -e KEY` inherits them without argv exposure
       spawnEnv = {
         ...cleanEnv,
-        ...extractAllowedAgentSandboxEnv(mergedSecretEnv),
+        ...agentEnv,
       };
       this.activeContainerName = containerName;
     }

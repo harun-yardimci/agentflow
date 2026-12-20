@@ -3134,9 +3134,8 @@ export function TaskDrawer({
           )}
           {needsReauth && (
             <div className="rounded border border-[#7E22CE] bg-[#160B1F] px-2 py-1.5 font-mono text-[10px] leading-snug text-[#C084FC]">
-              Provider session expired. Re-login in your terminal
-              (e.g. <code>claude</code> / <code>codex login</code> / <code>gemini</code>),
-              then retry.
+              Provider authentication required. For Docker agents, check credentials in Settings → Autonomy &amp; Guardrails.
+              For local agents, sign in again in your terminal. Then retry.
             </div>
           )}
           {!canFollowUp && canRestartFresh && !isRunning && onRetry && (

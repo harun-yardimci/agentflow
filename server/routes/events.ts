@@ -198,7 +198,7 @@ router.get('/attention', (_req, res) => {
       taskId: a.id,
       taskName: a.name,
       title: `Re-authenticate CLI for "${a.name}"`,
-      detail: `Provider session expired for ${a.model}. Re-login in your terminal then retry.`,
+      detail: `Check Docker agent credentials or renew the local login for ${a.model}, then retry.`,
       createdAt: a.created_at || new Date().toISOString(),
     });
   }

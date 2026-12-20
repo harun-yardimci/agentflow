@@ -582,6 +582,7 @@ export interface GateArtifact {
 
 export interface SandboxStatus {
   available: boolean;
+  codexAuth?: 'api_key' | 'login_file' | 'disabled' | 'missing_file' | 'unsupported_image';
   enabled: boolean;
   agentSandboxEnabled?: boolean;
   image: string;

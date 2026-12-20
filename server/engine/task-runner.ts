@@ -1241,7 +1241,7 @@ export function holdTaskForAuth(opts: AuthHoldOpts): void {
     runId,
     role: 'system',
     messageType: 'event',
-    content: `Attempt #${attemptNumber} hit a ${provider} authentication/session error (matched: "${authError.matched}"). Re-login to ${provider} in your terminal, then retry this task.`,
+    content: `Attempt #${attemptNumber} hit a ${provider} authentication/session error (matched: "${authError.matched}"). Check Docker agent credentials in Settings or sign in again for local execution, then retry this task.`,
     agentId: task.agent_id,
     provider,
     modelUsed: task.model,
@@ -1256,7 +1256,7 @@ export function holdTaskForAuth(opts: AuthHoldOpts): void {
 
   insertLog.run(
     task.pipeline_id, logTimestamp(), 'error',
-    `'${task.name}' needs re-auth — ${provider} session expired/invalid; re-login then retry`,
+    `'${task.name}' needs re-auth — check ${provider} credentials for this execution environment and retry`,
   );
 
   eventBus.emit('task:auth_required', {
