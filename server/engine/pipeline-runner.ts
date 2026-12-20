@@ -7,7 +7,7 @@ import { AppError } from '../middleware/error-handler.js';
 
 const execFileAsync = promisify(execFile);
 import { recalcPipelineStatus } from '../services/pipeline-service.js';
-import { checkDependenciesSatisfied, completeAndCascade } from '../services/task-service.js';
+import { checkDependenciesSatisfied } from '../services/task-service.js';
 import {
   closeActiveCycles,
   queuePendingFollowUp,
@@ -960,65 +960,12 @@ export function setupCascadeListener(): void {
     if (!pipeline) return;
 
     const completedTask = db.prepare(
-      'SELECT stage, name, source_task_id, output, duration, tokens FROM tasks WHERE id = ?',
+      'SELECT stage, name, source_task_id FROM tasks WHERE id = ?',
     ).get(data.taskId) as {
       stage: number;
       name: string;
       source_task_id: string | null;
-      output: string | null;
-      duration: string | null;
-      tokens: number | null;
     } | undefined;
-
-    // 0. Supervisor Fix completion: unblock the failed source task & cascade its downstream dependents
-    if (completedTask && completedTask.name.startsWith('Supervisor Fix:') && completedTask.source_task_id) {
-      try {
-        const sourceTask = db.prepare(
-          'SELECT id, name, status FROM tasks WHERE id = ?',
-        ).get(completedTask.source_task_id) as { id: string; name: string; status: string } | undefined;
-
-        if (sourceTask && (sourceTask.status === 'failed' || sourceTask.status === 'blocked')) {
-          const recoveredOutput = completedTask.output
-            ? `[Recovered via ${completedTask.name}]\n${completedTask.output}`
-            : `Recovered via ${completedTask.name}`;
-          const cascade = completeAndCascade(
-            sourceTask.id,
-            recoveredOutput,
-            completedTask.duration ?? '0s',
-            completedTask.tokens ?? 0,
-            { awaitFinalDelivery: true },
-          );
-          db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)')
-            .run(
-              pipeline.id,
-              logTimestamp(),
-              'success',
-              `[Supervisor] '${completedTask.name}' resolved failure on '${sourceTask.name}' — unblocked ${cascade.cascaded.length} downstream task(s)`,
-            );
-          for (const cascadedId of cascade.cascaded) {
-            const cascadedTask = db.prepare('SELECT id, pipeline_id, name, status FROM tasks WHERE id = ?')
-              .get(cascadedId) as { id: string; pipeline_id: string; name: string; status: string } | undefined;
-            if (cascadedTask?.status === 'queued') {
-              workerPool.enqueue({
-                taskId: cascadedId,
-                pipelineId: cascadedTask.pipeline_id,
-                taskName: cascadedTask.name,
-                execute: () => runTask(cascadedId),
-              });
-            } else if (cascadedTask?.status === 'awaiting_approval') {
-              eventBus.emit('task:approval_needed', {
-                taskId: cascadedId,
-                pipelineId: cascadedTask.pipeline_id,
-                taskName: cascadedTask.name,
-                status: 'awaiting_approval',
-              });
-            }
-          }
-        }
-      } catch (err) {
-        console.warn(`[Supervisor] Failed to cascade recovery for ${completedTask.source_task_id}:`, (err as Error).message);
-      }
-    }
 
     // 1. Auto-resume Merge Train when a Git Conflict (merge) Fixer finishes & promoted its merge
     if (
@@ -1085,7 +1032,7 @@ export function setupCascadeListener(): void {
       }
     }
 
-    // 3. Re-read fresh pipeline status (Supervisor cascades or conflict fixers may have changed it)
+    // 3. Re-read pipeline status after the merge train may have spawned a conflict fixer
     const freshPipeline = db.prepare(
       'SELECT id, name, status, autonomy_mode, delivery_status FROM pipelines WHERE id = ?',
     ).get(data.pipelineId) as { id: string; name: string; status: string; autonomy_mode: string; delivery_status: string | null } | undefined;

@@ -3,6 +3,7 @@ import { existsSync } from 'fs';
 import { getDb } from '../db/connection.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { createExecutor, type ExecutorResult } from '../executor/index.js';
+import { isAgentSandboxEnabled } from '../executor/docker-sandbox.js';
 import { CLI_TEMPLATES } from '../executor/cli-templates.js';
 import { getProviderKey } from '../lib/provider-utils.js';
 import { checkOutput } from '../safety/index.js';
@@ -1909,12 +1910,11 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
     model_used: string | null;
   } | undefined;
   if (lastRunWithSession?.provider_session_id || lastRunWithSession?.session_id) {
-    // Only resume if the provider matches AND the CLI actually supports headless resume
-    // (Codex saves thread_id but has resumeFlag = null; sending resume-only prompt would drop context).
+    // Each Docker attempt has a fresh CLI home. Rebuild the full prompt including gate feedback.
     const prevProvider = lastRunWithSession.model_used?.split(':')[0];
     const currentProvider = task.model?.split(':')[0];
     const cliSupportsResume =
-      executor.type === 'cli' &&
+      executor.type === 'cli' && !isAgentSandboxEnabled() &&
       Boolean(currentProvider && CLI_TEMPLATES[currentProvider]?.resumeFlag);
     if (prevProvider && currentProvider && prevProvider === currentProvider && cliSupportsResume) {
       resumeSessionId = lastRunWithSession.provider_session_id ?? lastRunWithSession.session_id ?? undefined;
@@ -2412,6 +2412,12 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       } catch { /* non-fatal in non-git workspaces */ }
 
       // AgentFlow 2.0: Run deterministic Hard Verification Gates before completing
+      const recoverySource = task.task_type === 'spawned' && task.source_task_id && task.name.startsWith('Supervisor Fix:')
+        ? db.prepare(`
+            SELECT id AS taskId, name AS taskName, stage FROM tasks
+            WHERE id = ? AND pipeline_id = ? AND archived_at IS NULL AND status IN ('failed', 'blocked')
+          `).get(task.source_task_id, task.pipeline_id) as { taskId: string; taskName: string; stage: number } | undefined
+        : undefined;
       const interruptVerification = () => {
         db.prepare("UPDATE tasks SET verification_status = 'none' WHERE id = ? AND current_run_id = ?")
           .run(taskId, runId);
@@ -2419,6 +2425,7 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       };
       runSignal?.addEventListener('abort', interruptVerification, { once: true });
       const verification = await runVerificationGatesForTask({
+        recoverySource,
         pipelineId: task.pipeline_id,
         taskId,
         taskName: task.name,
@@ -2431,6 +2438,10 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
 
       if (runSignal?.aborted) return;
       if (!verification.passed) {
+        if (recoverySource) {
+          db.prepare("UPDATE tasks SET verification_status = 'failed' WHERE id = ? AND status IN ('failed', 'blocked')")
+            .run(recoverySource.taskId);
+        }
         const currentHealCount = task.heal_count ?? 0;
         const maxHealLoops = task.max_heal_loops ?? 3;
         const healDecision = evaluateSelfHeal({
@@ -2609,6 +2620,10 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       const isPrFix = task.name.startsWith('PR Review Fix (#') || task.name.startsWith('CI Failure Fix (#');
       const cascadeResult = completeAndCascade(taskId, cleanOutput, durationStr, effectiveTokens, {
         awaitFinalDelivery: !isPrFix,
+        verifiedSource: recoverySource && {
+          id: recoverySource.taskId,
+          verificationStatus: verification.totalGates ? 'passed' : 'none',
+        },
       });
       refreshTaskUsageMetrics(taskId, db);
 

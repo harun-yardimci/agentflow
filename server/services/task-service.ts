@@ -1004,7 +1004,11 @@ function cascadeDependents(
 }
 
 export function completeAndCascade(
-  taskId: string, output: string, duration: string, tokens: number, options?: { awaitFinalDelivery?: boolean },
+  taskId: string, output: string, duration: string, tokens: number,
+  options?: {
+    awaitFinalDelivery?: boolean;
+    verifiedSource?: { id: string; verificationStatus: 'passed' | 'none' };
+  },
 ) {
   const db = getDb();
   const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as TaskRow | undefined;
@@ -1023,28 +1027,43 @@ export function completeAndCascade(
       return;
     }
 
-    // 1. Mark task as completed
-    db.prepare('UPDATE tasks SET status = ?, output = ?, duration = ?, tokens = ? WHERE id = ?')
-      .run('completed', output, duration, tokens, taskId);
+    // Complete a verified recovery and its source together before evaluating dependents.
+    const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
+    db.prepare("UPDATE tasks SET status = 'completed', output = ?, duration = ?, tokens = ? WHERE id = ?")
+      .run(output, duration, tokens, taskId);
+    const publish = db.prepare('INSERT OR REPLACE INTO pipeline_ctx (pipeline_id, key, value, set_by_task_id) VALUES (?, ?, ?, ?)');
+    publish.run(existing.pipeline_id, `task_output:${existing.name}`, output, taskId);
 
-    // 2. Write output to pipeline context
-    db.prepare('INSERT OR REPLACE INTO pipeline_ctx (pipeline_id, key, value, set_by_task_id) VALUES (?, ?, ?, ?)')
-      .run(existing.pipeline_id, `task_output:${existing.name}`, output, taskId);
+    const source = options?.verifiedSource;
+    if (source && existing.source_task_id === source.id) {
+      const recoveredOutput = `[Recovered via ${existing.name}]\n${output}`;
+      const recovered = db.prepare(`
+        UPDATE tasks SET status = 'completed', output = ?, duration = ?, tokens = ?, verification_status = ?
+        WHERE id = ? AND pipeline_id = ? AND archived_at IS NULL AND status IN ('failed', 'blocked')
+        RETURNING name
+      `).get(recoveredOutput, duration, tokens, source.verificationStatus, source.id, existing.pipeline_id) as { name: string } | undefined;
+      if (recovered) {
+        publish.run(existing.pipeline_id, `task_output:${recovered.name}`, recoveredOutput, source.id);
+        insertLog.run(existing.pipeline_id, logTimestamp(), 'success',
+          `[Supervisor] '${existing.name}' resolved failure on '${recovered.name}'`);
+      }
+    }
 
-    // 3. Cascade: find queued tasks whose deps are all done, evaluate conditions
+    // Cascade: find queued tasks whose deps are all done, evaluate conditions
     const allTasks = db.prepare('SELECT * FROM tasks WHERE pipeline_id = ? AND archived_at IS NULL').all(existing.pipeline_id) as TaskRow[];
     const allDeps = db.prepare(
       `SELECT task_id, depends_on_task_id, condition FROM task_deps WHERE task_id IN (${allTasks.map(() => '?').join(',')})`
     ).all(...allTasks.map((t) => t.id)) as { task_id: string; depends_on_task_id: string; condition: string | null }[];
 
-    const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
     insertLog.run(existing.pipeline_id, logTimestamp(), 'success', `'${existing.name}' completed — ${tokens} tokens`);
 
     const result = cascadeDependents(existing.pipeline_id, taskId, allTasks, allDeps, insertLog);
     cascaded = result.cascaded;
 
-    // 4. Recalc pipeline status
-    recalcPipelineStatus(existing.pipeline_id, { ...options, hasReadyTasks: cascaded.length > 0 });
+    recalcPipelineStatus(existing.pipeline_id, {
+      awaitFinalDelivery: options?.awaitFinalDelivery,
+      hasReadyTasks: cascaded.length > 0,
+    });
   });
 
   run();

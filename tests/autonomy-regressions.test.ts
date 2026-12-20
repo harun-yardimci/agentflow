@@ -12,6 +12,7 @@ import { workerPool } from '../server/engine/worker-pool.js';
 import { eventBus } from '../server/engine/event-bus.js';
 import { claimDurableLease, recoverDurableQueue } from '../server/engine/durable-queue.js';
 import { enforcePipelineBudget } from '../server/engine/budget-guard.js';
+import { evaluateSupervisorRecovery } from '../server/engine/director-service.js';
 import { captureTaskCheckpoint, rollbackTaskToCheckpoint } from '../server/services/checkpoint-service.js';
 import { getPipeline, recalcPipelineStatus, updatePipeline } from '../server/services/pipeline-service.js';
 import { archiveTask, completeAndCascade } from '../server/services/task-service.js';
@@ -225,6 +226,82 @@ describe('Workspace and execution boundaries', () => {
 });
 
 describe('Real worker lifecycle with a stub CLI', () => {
+  it.each([true, false])('rebuilds Claude context only for disposable agent containers (Docker: %s)', async (docker) => {
+    db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES ('agent_sandbox_enabled',?)").run(String(docker));
+    db.exec("UPDATE tasks SET model='claude:haiku', input='Calculate the fee', max_heal_loops=1");
+    createVerificationGate({ pipelineId: 'p', taskId: 'a', name: 'Fee contract', gateType: 'artifact_exists', command: 'fee.txt' });
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute')
+      .mockResolvedValueOnce({ ...success, sessionId: 'initial-claude-session' })
+      .mockImplementationOnce(async () => {
+        writeFileSync(join(dir, 'fee.txt'), 'fixed');
+        return success;
+      });
+    startPipeline('p');
+    await idle();
+    expect(cli).toHaveBeenCalledTimes(2);
+    const retry = cli.mock.calls[1][0];
+    expect(retry.resumeSessionId).toBe(docker ? undefined : 'initial-claude-session');
+    expect(retry.prompt).toContain('Failed Gate: Fee contract');
+    if (docker) expect(retry.prompt).toContain('Calculate the fee');
+    expect(state()).toMatchObject({ status: 'completed', verification_status: 'passed' });
+  });
+
+  it.each([true, false])('verifies the source in the Supervisor worktree before releasing dependents (fixed: %s)', async (fixed) => {
+    initRepo();
+    const wt = join(dir, 'source');
+    git('worktree', 'add', '-b', 'task/a', wt, 'main');
+    db.exec(`
+      UPDATE pipelines SET autonomy_mode='autopilot';
+      UPDATE settings SET value='false' WHERE key='dynamic_replanning';
+      INSERT INTO tasks(id,pipeline_id,name,agent_id,stage,use_worktree) VALUES('b','p','B','developer',1,0);
+      INSERT INTO task_deps(task_id,depends_on_task_id) VALUES('b','a');
+    `);
+    db.prepare("UPDATE tasks SET status='failed', verification_status='healing', use_worktree=1, worktree_path=? WHERE id='a'").run(wt);
+    const { recoveryTaskId } = evaluateSupervisorRecovery('p', 'a', 'CLI failed', { autoStart: false });
+    db.prepare('UPDATE tasks SET max_heal_loops=0 WHERE id=?').run(recoveryTaskId);
+    const gate = createVerificationGate({ pipelineId: 'p', taskId: 'a', name: 'Source contract', gateType: 'artifact_exists', command: 'fixed.txt' });
+    const shared = createVerificationGate({ pipelineId: 'p', stageIndex: 0, name: 'Shared', gateType: 'artifact_exists', command: 'base.txt' });
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockImplementation(async ({ workingDir }) => {
+      if (fixed && workingDir === wt) {
+        writeFileSync(join(wt, 'fixed.txt'), 'recovered');
+        git('-C', wt, 'add', 'fixed.txt');
+        git('-C', wt, 'commit', '-m', 'recover');
+      }
+      return success;
+    });
+    startPipeline('p');
+    await idle();
+    expect(db.prepare('SELECT task_id, status FROM gate_runs WHERE gate_id=?').all(gate.id))
+      .toEqual([{ task_id: 'a', status: fixed ? 'passed' : 'failed' }]);
+    expect(db.prepare('SELECT COUNT(*) FROM gate_runs WHERE gate_id=?').pluck().get(shared.id)).toBe(1);
+    expect(state()).toMatchObject({ status: fixed ? 'completed' : 'failed', verification_status: fixed ? 'passed' : 'failed' });
+    expect(state('b')).toMatchObject({ status: fixed ? 'completed' : 'queued' });
+    expect(cli).toHaveBeenCalledTimes(fixed ? 2 : 1);
+    expect(pipeline()).toBe(fixed ? 'completed' : 'blocked');
+  }, 20000);
+
+  it('feeds a failed source check back to the Supervisor and retries in the shared checkout', async () => {
+    initRepo();
+    db.exec("UPDATE pipelines SET autonomy_mode='autopilot'; UPDATE tasks SET status='failed'");
+    const { recoveryTaskId } = evaluateSupervisorRecovery('p', 'a', 'CLI failed', { autoStart: false });
+    createVerificationGate({ pipelineId: 'p', taskId: 'a', name: 'Source contract', gateType: 'artifact_exists', command: 'fixed.txt' });
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValueOnce(success)
+      .mockImplementationOnce(async ({ workingDir }) => {
+        writeFileSync(join(workingDir, 'fixed.txt'), 'fixed');
+        return success;
+      });
+    startPipeline('p');
+    await idle();
+    expect(cli.mock.calls.map(([input]) => input.workingDir)).toEqual([dir, dir]);
+    expect(cli.mock.calls[1][0].prompt).toContain('Failed Gate: Source contract');
+    expect(db.prepare(`
+      SELECT g.status, r.task_id AS fixer FROM gate_runs g JOIN execution_runs r ON g.run_id=r.id
+      WHERE g.task_id='a' ORDER BY g.rowid
+    `).all()).toEqual([{ status: 'failed', fixer: recoveryTaskId }, { status: 'passed', fixer: recoveryTaskId }]);
+    expect(state()).toMatchObject({ status: 'completed', verification_status: 'passed' });
+    expect(pipeline()).toBe('completed');
+  }, 20000);
+
   it.each(['abort', 'pause', 'steer'])('honors %s during verification and discards the old result', async (action) => {
     chain();
     const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(success);

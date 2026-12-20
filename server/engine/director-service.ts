@@ -408,8 +408,8 @@ export function evaluateSupervisorRecovery(
   }
 
   const failedTask = db.prepare(
-    'SELECT id, name, agent_id, model, stage, stage_id, owned_paths_json, input, source_task_id FROM tasks WHERE id = ?',
-  ).get(failedTaskId) as {
+    'SELECT id, name, agent_id, model, stage, stage_id, owned_paths_json, input, use_worktree, source_task_id FROM tasks WHERE id = ? AND pipeline_id = ?',
+  ).get(failedTaskId, pipelineId) as {
     id: string;
     name: string;
     agent_id: string;
@@ -418,6 +418,7 @@ export function evaluateSupervisorRecovery(
     stage_id: string | null;
     owned_paths_json?: string;
     input: string;
+    use_worktree: number;
     source_task_id: string | null;
   } | undefined;
 
@@ -542,8 +543,8 @@ export function evaluateSupervisorRecovery(
       id, pipeline_id, name, agent_id, model, approval, status,
       stage, stage_id, input, original_input, current_input,
       sort_order, timeout_ms, task_type, source_task_id, priority,
-      owned_paths_json, escalated_from_model, created_at
-    ) VALUES (?, ?, ?, ?, ?, 'auto', 'queued', ?, ?, ?, ?, ?, ?, 1800000, 'spawned', ?, 'urgent', ?, ?, ?)
+      owned_paths_json, escalated_from_model, use_worktree, created_at
+    ) VALUES (?, ?, ?, ?, ?, 'auto', 'queued', ?, ?, ?, ?, ?, ?, 1800000, 'spawned', ?, 'urgent', ?, ?, ?, ?)
   `).run(
     recoveryId,
     pipelineId,
@@ -559,6 +560,7 @@ export function evaluateSupervisorRecovery(
     failedTaskId,
     failedTask.owned_paths_json ?? '[]',
     failedTask.model,
+    failedTask.use_worktree,
     logTimestamp(),
   );
 

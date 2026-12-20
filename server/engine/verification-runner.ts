@@ -645,9 +645,22 @@ export async function runVerificationGatesForTask(options: {
   runId: string | null;
   attemptNumber: number;
   signal?: AbortSignal;
+  recoverySource?: { taskId: string; taskName: string; stage: number };
 }): Promise<VerificationSummary> {
   const db = getDb();
   const gates = resolveGatesForTask(options.pipelineId, options.taskId, options.stage);
+  // A recovery runs in the repaired workspace. Run shared gates once and attribute
+  // the original task's checks to that task, linked to the actual recovery run.
+  const source = options.recoverySource;
+  const sourceOnly = new Set<string>();
+  if (source) {
+    const covered = new Set(gates.map((gate) => gate.id));
+    for (const gate of resolveGatesForTask(options.pipelineId, source.taskId, source.stage)) {
+      if (covered.has(gate.id)) continue;
+      gates.push(gate);
+      sourceOnly.add(gate.id);
+    }
+  }
 
   if (gates.length === 0) {
     db.prepare("UPDATE tasks SET verification_status = 'none' WHERE id = ?").run(options.taskId);
@@ -675,11 +688,12 @@ export async function runVerificationGatesForTask(options: {
   const optionalFailed: GateRunRecord[] = [];
 
   for (const gate of gates) {
+    const { taskId, taskName } = source && sourceOnly.has(gate.id) ? source : options;
     options.signal?.throwIfAborted();
     eventBus.emit('gate:started', {
-      taskId: options.taskId,
+      taskId,
       pipelineId: options.pipelineId,
-      taskName: options.taskName,
+      taskName,
       status: 'running',
       gateId: gate.id,
       gateName: gate.name,
@@ -728,7 +742,7 @@ export async function runVerificationGatesForTask(options: {
       recordId,
       gate.id,
       options.pipelineId,
-      options.taskId,
+      taskId,
       options.runId,
       options.attemptNumber,
       outcome.status,
@@ -744,7 +758,7 @@ export async function runVerificationGatesForTask(options: {
         saveGateArtifact({
           gateRunId: recordId,
           pipelineId: options.pipelineId,
-          taskId: options.taskId,
+          taskId,
           kind: 'screenshot',
           filePath: outcome.screenshotPath,
           mimeType: 'image/png',
@@ -759,7 +773,7 @@ export async function runVerificationGatesForTask(options: {
       gateName: gate.name,
       gateType: gate.gateType,
       pipelineId: options.pipelineId,
-      taskId: options.taskId,
+      taskId,
       runId: options.runId,
       attemptNumber: options.attemptNumber,
       status: outcome.status,
@@ -776,12 +790,12 @@ export async function runVerificationGatesForTask(options: {
         options.pipelineId,
         logTimestamp(),
         'success',
-        `Gate '${gate.name}' passed for '${options.taskName}' (${outcome.durationMs}ms)`,
+        `Gate '${gate.name}' passed for '${taskName}' (${outcome.durationMs}ms)`,
       );
       eventBus.emit('gate:passed', {
-        taskId: options.taskId,
+        taskId,
         pipelineId: options.pipelineId,
-        taskName: options.taskName,
+        taskName,
         status: 'passed',
         gateId: gate.id,
         gateName: gate.name,
@@ -799,12 +813,12 @@ export async function runVerificationGatesForTask(options: {
         options.pipelineId,
         logTimestamp(),
         gate.required ? 'error' : 'warning',
-        `Gate '${gate.name}' ${outcome.status} for '${options.taskName}' (exit ${outcome.exitCode ?? '?'})`,
+        `Gate '${gate.name}' ${outcome.status} for '${taskName}' (exit ${outcome.exitCode ?? '?'})`,
       );
       eventBus.emit('gate:failed', {
-        taskId: options.taskId,
+        taskId,
         pipelineId: options.pipelineId,
-        taskName: options.taskName,
+        taskName,
         status: outcome.status,
         gateId: gate.id,
         gateName: gate.name,
