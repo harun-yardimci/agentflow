@@ -382,9 +382,9 @@ const RecoverQueueSchema = z.object({
   autoResume: z.boolean().optional(),
 }).optional().default({});
 
-router.post('/autonomy/queue/recover', validate(RecoverQueueSchema), (req, res) => {
+router.post('/autonomy/queue/recover', validate(RecoverQueueSchema), async (req, res) => {
   const body = req.body as z.infer<typeof RecoverQueueSchema>;
-  const report = recoverDurableQueue({
+  const report = await recoverDurableQueue({
     activeTaskIds: new Set(workerPool.getRunningTaskIds()),
     autoResume: body.autoResume,
     startupMode: false,

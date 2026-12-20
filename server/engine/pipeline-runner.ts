@@ -704,7 +704,7 @@ export function steerTaskMidRun(
 }
 
 /** Orphan & durable queue recovery: reclaim stale leases + running tasks on startup, then auto-resume */
-export function recoverOrphans(): number {
+export async function recoverOrphans(): Promise<number> {
   const db = getDb();
   // Clear any stale preview server pointers left behind by an unclean shutdown
   try {
@@ -724,7 +724,7 @@ export function recoverOrphans(): number {
     })();
   }
 
-  const report = recoverDurableQueue({
+  const report = await recoverDurableQueue({
     activeTaskIds: new Set(workerPool.getRunningTaskIds()),
     startupMode: true,
     resumePipeline: (pid) => startPipeline(pid),

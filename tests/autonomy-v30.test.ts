@@ -130,7 +130,7 @@ describe('AgentFlow 3.0 Autonomous Factory Suite (Phases 1-3)', () => {
 
   // ─── Phase 1.1: Durable Execution Queue & Crash Recovery ───
 
-  it('persists durable leases, refreshes heartbeats, and recovers interrupted tasks after crash/restart', () => {
+  it('persists durable leases, refreshes heartbeats, and recovers interrupted tasks after crash/restart', async () => {
     testDb.prepare(
       "INSERT INTO pipelines (id, name, working_dir, autonomy_mode, status, created) VALUES ('p_dq', 'DurableFactory', ?, 'autopilot', 'running', '2026-12-19T00:00:00Z')",
     ).run(tmpDir);
@@ -159,7 +159,7 @@ describe('AgentFlow 3.0 Autonomous Factory Suite (Phases 1-3)', () => {
     expect(beforeStatus.staleLeaseCount).toBe(1);
 
     const resumedPipelines: string[] = [];
-    const report = recoverDurableQueue({
+    const report = await recoverDurableQueue({
       staleThresholdMs: 60_000,
       autoResume: true,
       resumePipeline: (pid) => {
@@ -724,7 +724,7 @@ createServer((_req, res) => {
     `).run(oldIso, oldIso, oldIso, oldIso, oldIso, nowIso, nowIso, nowIso, nowIso, nowIso);
 
     const resumed: string[] = [];
-    const rec = recoverDurableQueue({
+    const rec = await recoverDurableQueue({
       staleThresholdMs: 60_000,
       startupMode: false,
       autoResume: true,

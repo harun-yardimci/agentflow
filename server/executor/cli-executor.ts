@@ -7,6 +7,7 @@ import { parseStdoutLine } from './control-protocol.js';
 import { getDb } from '../db/connection.js';
 import { getProviderKey, getModelCliFlag } from '../lib/provider-utils.js';
 import { getAdditionalWorkspaceDirs } from './codex-sandbox.js';
+import { createTrackedAgent } from './agent-container.js';
 import { claudeSandboxAuth, readClaudeLogin } from './claude-sandbox-auth.js';
 import {
   buildAgentContainerArgs,
@@ -148,7 +149,19 @@ export class CLIExecutor implements BaseExecutor {
         delete spawnEnv.DOCKER_CONTEXT;
         spawnEnv.DOCKER_HOST = login.endpoint;
       }
-      this.activeContainerName = containerName;
+      if (input.runId) {
+        const id = await createTrackedAgent(input.runId, containerArgs, spawnEnv, input.timeoutMs);
+        this.activeContainerName = id;
+        if (this.aborted) {
+          this.cleanupActiveContainer();
+          throw new Error('Aborted: sandbox startup cancelled');
+        }
+        spawnArgs = ['start', '-a'];
+        if (isInteractive || template.useStdin || claudeLogin) spawnArgs.push('-i');
+        spawnArgs.push(id);
+      } else {
+        this.activeContainerName = containerName;
+      }
     }
 
     return new Promise<ExecutorResult>((resolve, reject) => {
@@ -175,7 +188,7 @@ export class CLIExecutor implements BaseExecutor {
       const settleWith = (result: ExecutorResult): void => {
         if (settled) return;
         settled = true;
-        if (this.aborted || result.stderr.startsWith('TIMEOUT:') || result.stderr.startsWith('SAFETY_TIMEOUT:')) {
+        if (this.aborted || (input.runId && result.exitCode !== 0) || result.stderr.startsWith('TIMEOUT:') || result.stderr.startsWith('SAFETY_TIMEOUT:')) {
           this.cleanupActiveContainer();
         } else {
           this.activeContainerName = null;
@@ -323,6 +336,7 @@ export class CLIExecutor implements BaseExecutor {
             artifacts: [],
           });
         } else if (!settled) {
+          this.cleanupActiveContainer();
           settled = true;
           this.process = null;
           this.stdinWriter = null;

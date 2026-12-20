@@ -115,7 +115,7 @@ workerPool.loadMaxConcurrent();
 startNotificationService();
 
 // Recover orphaned tasks from previous crash/restart
-recoverOrphans();
+await recoverOrphans();
 
 // Start cleanup scheduler (log rotation, old data purge) & durable lease heartbeat
 startCleanupScheduler();

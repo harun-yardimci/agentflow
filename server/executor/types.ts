@@ -1,6 +1,8 @@
 import type { ControlRequest } from './control-protocol.js';
 
 export interface ExecutorInput {
+  /** Persist container ownership for executions managed by the task queue. */
+  runId?: string;
   /** The full assembled prompt for the agent */
   prompt: string;
   /** Working directory (worktree path) */

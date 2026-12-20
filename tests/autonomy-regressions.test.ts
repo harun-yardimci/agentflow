@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -201,10 +201,127 @@ describe('Workspace and execution boundaries', () => {
     }
   });
 
-  it('respects a fresh peer lease on startup, dispatch and cancellation', () => {
+  it.each([true, false])('registers the Docker agent before starting it (current run: %s)', async (current) => {
+    db.exec(`
+      INSERT OR REPLACE INTO settings(key,value) VALUES ('sandbox_enabled','true'),('agent_sandbox_enabled','true');
+      INSERT INTO execution_runs(id, task_id, started_at, status, metadata_json)
+      VALUES('run_test','a','now','running','{"other":true}');
+      UPDATE tasks SET status='running', current_run_id='${current ? 'run_test' : 'run_new'}';
+    `);
+    vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue({
+      ...sandbox.getSandboxConfig(), codexAuth: 'disabled', claudeAuth: 'disabled',
+      available: true, agentImageReady: true, dockerfilePresent: true, dockerVersion: null,
+    });
+    const id = 'b'.repeat(64);
+    const docker = join(dir, 'docker');
+    const calls = join(dir, 'calls');
+    writeFileSync(docker, `#!/bin/sh
+echo "$@" >> "${calls}"
+case "$1" in
+  info) echo test-engine ;;
+  create) echo ${id} ;;
+  start) echo running ;;
+  rm) exit 0 ;;
+  *) exit 1 ;;
+esac
+`);
+    chmodSync(docker, 0o700);
+    vi.stubEnv('PATH', dir);
+    try {
+      let atStart;
+      const result = new CLIExecutor().execute({
+        runId: 'run_test', model: 'codex:gpt-6.2-sol', prompt: 'test', workingDir: dir,
+        timeoutMs: 2000, env: { CODEX_API_KEY: 'dummy' },
+      }, () => {
+        atStart = JSON.parse(db.prepare('SELECT metadata_json FROM execution_runs').pluck().get() as string);
+      });
+      if (current) {
+        expect((await result).exitCode).toBe(0);
+        expect(atStart).toEqual({ other: true, agentContainer: { id, engineId: 'test-engine' } });
+      } else {
+        await expect(result).rejects.toThrow(/no longer current/);
+        expect(readFileSync(calls, 'utf8')).toContain(`rm -f ${id}`);
+      }
+      const commands = readFileSync(calls, 'utf8');
+      expect(commands).toContain('create --label io.agentflow.run=run_test');
+      expect(commands.includes('start -a')).toBe(current);
+      expect(commands).not.toContain('dummy');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['active', 'removing', 'missing', 'unavailable', 'still-running', 'foreign', 'peer', 'other-engine'])(
+    'checks the previous Docker agent before crash recovery (%s)', async (scenario) => {
+      const id = 'a'.repeat(64);
+      const metadata = JSON.stringify({ agentContainer: { id, engineId: 'test-engine' } });
+      db.prepare("INSERT INTO execution_runs(id, task_id, started_at, status, metadata_json) VALUES('run_old','a','now','running',?)")
+        .run(metadata);
+      expect(claimDurableLease('a', 'p', 'A')).toBe(true);
+      db.exec("UPDATE tasks SET status='running', current_run_id='run_old'");
+      if (scenario === 'active') {
+        // On restart the dead local worker's lease is still fresh.
+        vi.spyOn(process, 'kill').mockImplementation(() => {
+          throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+        });
+      } else if (scenario !== 'peer') {
+        db.exec("UPDATE durable_queue SET lease_owner='dead-host:123', heartbeat_at='2000-01-01'");
+      }
+      const docker = join(dir, 'docker');
+      const removed = join(dir, 'removed');
+      const calls = join(dir, 'calls');
+      writeFileSync(docker, `#!/bin/sh
+echo "$@" >> "${calls}"
+case "$1 $2" in
+  "info "*) echo ${scenario === 'other-engine' ? 'different' : 'test-engine'} ;;
+  "container ls")
+    [ "${scenario}" = unavailable ] && [ ! -e "${dir}/online" ] && exit 1
+    [ "${scenario}" = missing ] && exit 0
+    if [ "${scenario}" = removing ] && [ -e "${removed}" ] && [ ! -e "${removed}.done" ]; then
+      echo done > "${removed}.done"
+      echo "${id} run_old"
+    elif [ ! -e "${removed}" ] || [ "${scenario}" = still-running ]; then
+      echo "${id} ${scenario === 'foreign' ? 'wrong_run' : 'run_old'}"
+    fi ;;
+  "rm -f") [ "$3" = "${id}" ] || exit 2; echo removed > "${removed}"; if [ "${scenario}" = removing ]; then exit 1; fi ;;
+  *) exit 3 ;;
+esac
+`);
+      chmodSync(docker, 0o700);
+      vi.stubEnv('PATH', dir);
+      let removedBeforeResume = false;
+      const resumed = vi.fn(() => {
+        removedBeforeResume = existsSync(removed);
+        return { started: ['a'] };
+      });
+      try {
+        const report = await recoverDurableQueue({ startupMode: true, resumePipeline: resumed });
+        const safe = ['active', 'removing', 'missing'].includes(scenario);
+        expect(report.recoveredTasks).toBe(safe ? 1 : 0);
+        expect(resumed).toHaveBeenCalledTimes(safe ? 1 : 0);
+        expect(removedBeforeResume).toBe(scenario === 'active' || scenario === 'removing');
+        expect(existsSync(removed)).toBe(['active', 'removing', 'still-running'].includes(scenario));
+        expect(existsSync(calls)).toBe(scenario !== 'peer');
+        expect(state()).toMatchObject({ status: safe ? 'queued' : 'running' });
+        expect(db.prepare('SELECT status FROM execution_runs').pluck().get()).toBe(safe ? 'interrupted' : 'running');
+        expect(db.prepare('SELECT status FROM durable_queue').pluck().get()).toBe(safe ? 'pending' : 'leased');
+        if (scenario === 'unavailable') {
+          writeFileSync(join(dir, 'online'), '');
+          const retry = await recoverDurableQueue({ startupMode: false, resumePipeline: resumed });
+          expect(retry).toMatchObject({ recoveredTasks: 1, expiredLeases: 1 });
+          expect(removedBeforeResume).toBe(true);
+          expect(resumed).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it('respects a fresh peer lease on startup, dispatch and cancellation', async () => {
     expect(claimDurableLease('a', 'p', 'A')).toBe(true);
     db.exec("UPDATE durable_queue SET lease_owner = 'peer:123'; UPDATE tasks SET status = 'running'");
-    const report = recoverDurableQueue({ startupMode: true });
+    const report = await recoverDurableQueue({ startupMode: true });
     expect(report).toMatchObject({ expiredLeases: 0, recoveredTasks: 0 });
     const execute = vi.fn(async () => {});
     workerPool.enqueue({ taskId: 'a', pipelineId: 'p', taskName: 'A', execute });

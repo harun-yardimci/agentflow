@@ -2152,6 +2152,7 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
 
     const result = await executor.execute(
       {
+        runId,
         prompt,
         workingDir,
         timeoutMs: task.timeout_ms,

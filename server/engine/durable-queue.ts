@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { removeInterruptedAgent } from '../executor/agent-container.js';
 import { getDb } from '../db/connection.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { eventBus } from './event-bus.js';
@@ -358,13 +359,13 @@ export function getDurableQueueStatus(staleThresholdMs = DEFAULT_STALE_LEASE_MS)
  *     its `worktree_path` & `session_id` so execution resumes cleanly without losing work.
  *  3. Optionally invokes the provided `resumePipeline` callback for affected pipelines when `autoResume` is enabled.
  */
-export function recoverDurableQueue(options?: {
+export async function recoverDurableQueue(options?: {
   staleThresholdMs?: number;
   activeTaskIds?: Set<string>;
   autoResume?: boolean;
   startupMode?: boolean;
   resumePipeline?: (pipelineId: string) => { started: string[] };
-}): QueueRecoveryReport {
+}): Promise<QueueRecoveryReport> {
   const db = getDb();
   const staleMs = options?.staleThresholdMs ?? DEFAULT_STALE_LEASE_MS;
   const activeSet = options?.activeTaskIds ?? new Set<string>();
@@ -379,8 +380,53 @@ export function recoverDurableQueue(options?: {
   const exhaustedTaskIds = new Set<string>();
   const resumedTaskIds: string[] = [];
 
+  const freshLeaseCheck = db.prepare(`
+    SELECT lease_owner FROM durable_queue
+    WHERE task_id = ? AND status = 'leased'
+      AND COALESCE(heartbeat_at, leased_at, updated_at) >= ?
+    LIMIT 1
+  `);
+  function canReclaim(taskId: string): boolean {
+    if (activeSet.has(taskId)) return false;
+    const lease = freshLeaseCheck.get(taskId, cutoffIso) as { lease_owner: string | null } | undefined;
+    if (!lease) return true;
+    if (!startupMode) return false;
+    if (!lease.lease_owner) return true;
+    const [host, pid] = lease.lease_owner.split(':');
+    if (host !== os.hostname() || !pid || !/^[1-9]\d*$/.test(pid)) return false;
+    try {
+      process.kill(Number(pid), 0);
+      return false;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ESRCH';
+    }
+  }
+
+  // The Docker daemon survives SIGKILL. Fence old writers before releasing any leases,
+  // without holding SQLite's write lock while the daemon responds.
+  const tracked = db.prepare(`
+    SELECT id, task_id, json_extract(metadata_json, '$.agentContainer') AS container
+    FROM execution_runs WHERE status = 'running' AND container IS NOT NULL
+  `);
+  const trackedRuns = () => tracked.all() as Array<{ id: string; task_id: string; container: string }>;
+  const cleared = new Set<string>();
+  const stillRunning = db.prepare("SELECT 1 FROM execution_runs WHERE id = ? AND status = 'running'");
+  await Promise.all(trackedRuns().map(async (run) => {
+    if (!canReclaim(run.task_id)) return;
+    try {
+      await removeInterruptedAgent(run.id, JSON.parse(run.container), () =>
+        !!stillRunning.get(run.id) && canReclaim(run.task_id));
+      cleared.add(run.id);
+    } catch (err) {
+      console.warn(`[DurableQueue] Deferring recovery of ${run.id}:`, (err as Error).message);
+    }
+  }));
+
   db.transaction(() => {
     const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
+
+    // Re-read under the lock to include any runs registered during Docker cleanup.
+    const blockedTasks = new Set(trackedRuns().filter(r => !cleared.has(r.id)).map(r => r.task_id));
 
     // 0. Reconcile zombie pending/leased durable_queue rows whose task already terminated or was deleted
     const openQueueRows = db
@@ -393,7 +439,7 @@ export function recoverDurableQueue(options?: {
       .all() as Array<{ id: string; task_id: string; task_status: string | null }>;
 
     for (const row of openQueueRows) {
-      if (activeSet.has(row.task_id)) continue;
+      if (activeSet.has(row.task_id) || blockedTasks.has(row.task_id)) continue;
       if (row.task_status && ['queued', 'running', 'pending_requeue'].includes(row.task_status)) {
         continue;
       }
@@ -406,13 +452,6 @@ export function recoverDurableQueue(options?: {
       db.prepare('UPDATE durable_queue SET status = ?, updated_at = ? WHERE id = ?')
         .run(nextStatus, now, row.id);
     }
-
-    const freshLeaseCheck = db.prepare(`
-      SELECT id FROM durable_queue
-      WHERE task_id = ? AND status = 'leased'
-        AND COALESCE(heartbeat_at, leased_at, updated_at) >= ?
-      LIMIT 1
-    `);
 
     // 1. Reclaim expired durable leases
     // A different process may still be serving the same database during startup.
@@ -441,17 +480,7 @@ export function recoverDurableQueue(options?: {
     }>;
 
     for (const lease of staleLeases) {
-      if (activeSet.has(lease.task_id)) continue;
-      if (startupMode && lease.lease_owner && freshLeaseCheck.get(lease.task_id, cutoffIso)) {
-        const [host, pid] = lease.lease_owner.split(':');
-        if (host !== os.hostname() || !pid || !/^[1-9]\d*$/.test(pid)) continue;
-        try {
-          process.kill(Number(pid), 0);
-          continue;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue;
-        }
-      }
+      if (blockedTasks.has(lease.task_id) || !canReclaim(lease.task_id)) continue;
       expiredLeases++;
       if (lease.attempts >= lease.max_attempts) {
         exhaustedTaskIds.add(lease.task_id);
@@ -502,7 +531,7 @@ export function recoverDurableQueue(options?: {
       }>;
 
     for (const task of orphanTasks) {
-      if (activeSet.has(task.id) || exhaustedTaskIds.has(task.id)) continue;
+      if (blockedTasks.has(task.id) || activeSet.has(task.id) || exhaustedTaskIds.has(task.id)) continue;
       if (freshLeaseCheck.get(task.id, cutoffIso)) continue;
 
       recoveredTasks++;
@@ -589,7 +618,7 @@ export function startDurableQueueHeartbeat(
 ): void {
   stopDurableQueueHeartbeat();
   let tick = 0;
-  heartbeatTimer = setInterval(() => {
+  heartbeatTimer = setInterval(async () => {
     const activeIds = getActiveTaskIds();
     refreshDurableHeartbeats(activeIds);
     tick += 1;
@@ -598,7 +627,7 @@ export function startDurableQueueHeartbeat(
       try {
         const status = getDurableQueueStatus(DEFAULT_STALE_LEASE_MS);
         if (status.staleLeaseCount > 0) {
-          recoverDurableQueue({
+          await recoverDurableQueue({
             staleThresholdMs: DEFAULT_STALE_LEASE_MS,
             activeTaskIds: new Set(activeIds),
             startupMode: false,
