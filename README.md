@@ -106,7 +106,7 @@ claude mcp add agentflow --env AGENTFLOW_PORT=3100 -- npx @argustech/agentflow m
 | `get_eval_scorecard` | Inspect empirical `pass@1` stats or run the core Eval Harness |
 | `sync_pr_feedback` / `provision_github_repo` | Sync PR review/CI failures or provision a GitHub repo + CI workflow |
 | `send_director_directive` / `list_blackboard` / `upsert_blackboard` | Steer factories and share cross-agent blackboard memory |
-| `list_playbooks` / `create_playbook` / `list_task_checkpoints` / `fork_task_checkpoint` | Episodic playbooks and git checkpoint time-travel |
+| `list_playbooks` / `record_playbook` / `list_task_checkpoints` / `fork_task_checkpoint` | Episodic playbooks and git checkpoint time-travel |
 
 ## Remote VPS / LAN Configuration
 

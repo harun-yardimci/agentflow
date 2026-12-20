@@ -24,7 +24,7 @@
     "start": "node bin/cli.js",
     "lint": "eslint . && npm run typecheck",
     "preview": "vite preview",
-    "sandbox:build": "docker build -f docker/Dockerfile.sandbox -t agentflow-sandbox:3.0 .",
+    "sandbox:build": "docker build -f docker/Dockerfile.sandbox -t agentflow-sandbox:3.0 docker",
     "mcp": "tsx mcp/index.ts",
     "prepack": "npm run build",
     "test": "vitest run",

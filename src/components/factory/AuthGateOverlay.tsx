@@ -42,6 +42,15 @@ export function AuthGateOverlay({ children }: AuthGateOverlayProps): JSX.Element
     };
   }, []);
 
+  useEffect(() => {
+    const onAuthRequired = () => {
+      setAuthRequired(true);
+      setAuthenticated(false);
+    };
+    window.addEventListener(api.AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => window.removeEventListener(api.AUTH_REQUIRED_EVENT, onAuthRequired);
+  }, []);
+
   if (checking) {
     return (
       <div className="reactor-void flex h-screen items-center justify-center">
@@ -79,7 +88,7 @@ export function AuthGateOverlay({ children }: AuthGateOverlayProps): JSX.Element
               Sign in to AgentFlow
             </h1>
             <p className="mt-1 text-xs text-zinc-400">
-              Enter your configured API token (`AGENTFLOW_API_TOKEN` or rotated Settings token) to establish an encrypted HttpOnly session.
+              Enter your configured API token (<code className="font-mono text-zinc-200">AGENTFLOW_API_TOKEN</code> or rotated Settings token) to establish an encrypted HttpOnly session.
             </p>
           </div>
 

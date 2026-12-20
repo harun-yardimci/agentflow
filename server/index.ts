@@ -7,6 +7,9 @@ import { getDb, closeDb, getDbPath } from './db/connection.js';
 import { createTables } from './db/schema.js';
 import { seedDatabase } from './db/seed.js';
 import { errorHandler } from './middleware/error-handler.js';
+import { validate } from './middleware/validate.js';
+import { UpdateSettingsSchema } from './types/api.js';
+import { SENSITIVE_KEYS, encrypt, isMaskedValue } from './lib/crypto.js';
 import {
   getAllowedRemoteOrigins,
   remoteAuthMiddleware,
@@ -36,7 +39,7 @@ import taskRoutes from './routes/tasks.js';
 import agentRoutes from './routes/agents.js';
 import modelApiRoutes from './routes/models.js';
 import logRoutes from './routes/logs.js';
-import settingsRoutes from './routes/settings.js';
+import settingsRoutes, { AUTH_MANAGED_SETTING_KEYS, toCanonicalSettingKey } from './routes/settings.js';
 import contextRoutes from './routes/context.js';
 import executionRoutes from './routes/execution.js';
 import analyticsRoutes from './routes/analytics.js';
@@ -155,13 +158,22 @@ app.get('/api/setup/detect-providers', async (_req, res) => {
   res.json(providers);
 });
 
-app.post('/api/setup', (req, res) => {
+app.post('/api/setup', validate(UpdateSettingsSchema), (req, res) => {
   const body = req.body as Record<string, string>;
   const insertSetting = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
 
   const tx = db.transaction(() => {
-    for (const [key, value] of Object.entries(body)) {
-      insertSetting.run(key, String(value));
+    for (const [key, rawValue] of Object.entries(body)) {
+      const canonicalKey = toCanonicalSettingKey(key);
+      // Auth state is managed strictly by /api/autonomy/auth/* so setup never weakens remote auth
+      if (AUTH_MANAGED_SETTING_KEYS.has(canonicalKey)) continue;
+      const value = String(rawValue);
+      if (SENSITIVE_KEYS.has(canonicalKey)) {
+        if (isMaskedValue(value)) continue;
+        insertSetting.run(canonicalKey, value ? encrypt(value) : '');
+      } else {
+        insertSetting.run(canonicalKey, value);
+      }
     }
     insertSetting.run('setup_completed', 'true');
   });

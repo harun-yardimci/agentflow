@@ -38,7 +38,7 @@ router.get('/', (_req, res) => {
   res.json(serializeSettings(rows));
 });
 
-const AUTH_MANAGED_SETTING_KEYS = new Set(['remote_auth_enabled', 'remote_api_token']);
+export const AUTH_MANAGED_SETTING_KEYS = new Set(['remote_auth_enabled', 'remote_api_token']);
 
 /** PUT /api/settings — upsert settings, encrypting sensitive values */
 router.put('/', validate(UpdateSettingsSchema), (req, res) => {

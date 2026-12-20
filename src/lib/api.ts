@@ -71,6 +71,14 @@ export interface RoutineInput {
 
 const BASE = '/api';
 
+export const AUTH_REQUIRED_EVENT = 'agentflow:auth-required';
+
+function notifyUnauthorizedIfNeeded(res: Response, path: string): void {
+  if (res.status === 401 && !path.startsWith('/auth/') && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT));
+  }
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     credentials: 'same-origin',
@@ -79,6 +87,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   });
 
   if (!res.ok) {
+    notifyUnauthorizedIfNeeded(res, path);
     const body = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(body.error ?? `HTTP ${res.status}`);
   }
@@ -231,6 +240,7 @@ export async function streamBreakdown(
   signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(`${BASE}/breakdown/stream`, {
+    credentials: 'same-origin',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -238,6 +248,7 @@ export async function streamBreakdown(
   });
 
   if (!res.ok) {
+    notifyUnauthorizedIfNeeded(res, '/breakdown/stream');
     const body = await res.json().catch(() => ({ error: res.statusText })) as { error?: string };
     throw new Error(body.error ?? `HTTP ${res.status}`);
   }
@@ -355,11 +366,13 @@ export async function uploadFiles(
   formData.append('pipelineId', pipelineId);
 
   const res = await fetch(`${BASE}/uploads`, {
+    credentials: 'same-origin',
     method: 'POST',
     body: formData,
   });
 
   if (!res.ok) {
+    notifyUnauthorizedIfNeeded(res, '/uploads');
     const body = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(body.error ?? `HTTP ${res.status}`);
   }
@@ -395,11 +408,13 @@ export async function uploadTaskAttachment(
   formData.append('files', file);
 
   const res = await fetch(`${BASE}/tasks/${taskId}/attachments`, {
+    credentials: 'same-origin',
     method: 'POST',
     body: formData,
   });
 
   if (!res.ok) {
+    notifyUnauthorizedIfNeeded(res, `/tasks/${taskId}/attachments`);
     throw await parseErrorResponse(res);
   }
 
@@ -541,14 +556,16 @@ export async function performGitAction(
   action: 'merge' | 'rebase' | 'cleanup',
 ): Promise<GitActionResult> {
   const res = await fetch(`${BASE}/tasks/${taskId}/git-action`, {
+    credentials: 'same-origin',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action }),
   });
 
-  const body = await res.json();
+  const body = await res.json().catch(() => ({ error: res.statusText }));
 
   if (!res.ok) {
+    notifyUnauthorizedIfNeeded(res, `/tasks/${taskId}/git-action`);
     // Attach conflict details to the error
     const err = new Error(body.message ?? body.error ?? `HTTP ${res.status}`) as Error & { conflict?: GitConflictError };
     if (body.conflictFiles) {
@@ -577,11 +594,17 @@ export const switchTaskBranch = async (
   branch: string,
 ): Promise<SwitchBranchResult> => {
   const res = await fetch(`${BASE}/tasks/${taskId}/switch-branch`, {
+    credentials: 'same-origin',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ branch }),
   });
-  return res.json() as Promise<SwitchBranchResult>;
+  const body = (await res.json().catch(() => ({ error: res.statusText }))) as SwitchBranchResult;
+  if (!res.ok) {
+    notifyUnauthorizedIfNeeded(res, `/tasks/${taskId}/switch-branch`);
+    return { ok: false, ...body, error: body.error ?? body.message ?? `HTTP ${res.status}` };
+  }
+  return body;
 };
 
 // Setup / Onboarding

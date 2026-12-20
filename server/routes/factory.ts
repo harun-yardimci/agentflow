@@ -453,11 +453,13 @@ router.post('/factory/:pid/github/ci-workflow', (req, res) => {
   const pid = getParam(req.params.pid);
   const db = getDb();
   const row = db
-    .prepare('SELECT working_dir, blueprint_id FROM pipelines WHERE id = ?')
-    .get(pid) as { working_dir: string; blueprint_id: string | null } | undefined;
+    .prepare('SELECT working_dir, blueprint_id, git_branch FROM pipelines WHERE id = ?')
+    .get(pid) as { working_dir: string; blueprint_id: string | null; git_branch: string | null } | undefined;
   if (!row) throw new AppError(404, 'Pipeline not found');
   const overwrite = (req.body as { overwrite?: boolean } | undefined)?.overwrite === true;
-  res.status(201).json(ensureCiWorkflow(row.working_dir, row.blueprint_id ?? undefined, overwrite));
+  res.status(201).json(
+    ensureCiWorkflow(row.working_dir, row.blueprint_id ?? undefined, overwrite, row.git_branch ?? undefined),
+  );
 });
 
 export default router;

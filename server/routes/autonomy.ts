@@ -42,9 +42,13 @@ import {
   getDockerSandboxStatus,
 } from '../executor/docker-sandbox.js';
 import {
+  checkLoginRateLimit,
   clearAuthSessionCookie,
+  clearLoginFailures,
   disableRemoteAuth,
+  getLoginClientKey,
   getRemoteAuthStatus,
+  recordLoginFailure,
   resolveActiveApiToken,
   rotateRemoteApiToken,
   setAuthSessionCookie,
@@ -443,6 +447,8 @@ const AuthLoginSchema = z.object({
 });
 
 router.post('/auth/login', validate(AuthLoginSchema), (req, res) => {
+  const clientKey = getLoginClientKey(req);
+  checkLoginRateLimit(clientKey);
   const body = req.body as z.infer<typeof AuthLoginSchema>;
   const resolved = resolveActiveApiToken();
   if (!resolved.enabled) {
@@ -450,8 +456,10 @@ router.post('/auth/login', validate(AuthLoginSchema), (req, res) => {
     return;
   }
   if (!resolved.token || !verifyTokenConstantTime(body.token, resolved.token)) {
+    recordLoginFailure(clientKey);
     throw new AppError(401, 'Invalid API token');
   }
+  clearLoginFailures(clientKey);
   setAuthSessionCookie(req, res, body.token);
   res.json({ ok: true, authenticated: true });
 });

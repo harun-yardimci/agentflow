@@ -1094,7 +1094,7 @@ export function AutonomySettingsTab({
             <div>
               <h3 className="text-sm font-semibold text-white">Remote Server Access &amp; API Token Auth</h3>
               <p className="mt-0.5 text-xs text-zinc-400">
-                Protects all REST, SSE, and MCP endpoints with constant-time Bearer / HttpOnly cookie authentication when hosting on a VPS or LAN (`AGENTFLOW_HOST=0.0.0.0`).
+                Protects all REST, SSE, and MCP endpoints with constant-time Bearer / HttpOnly cookie authentication when hosting on a VPS or LAN (<code className="font-mono text-zinc-200">AGENTFLOW_HOST=0.0.0.0</code>).
               </p>
             </div>
             <div className="flex items-center gap-2">

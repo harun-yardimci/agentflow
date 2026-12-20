@@ -20,7 +20,7 @@ import { createPlaybook, listPlaybooks } from '../server/services/playbook-servi
 import { forkTaskFromCheckpoint, listTaskCheckpoints } from '../server/services/checkpoint-service.js';
 import { getDockerSandboxStatus } from '../server/executor/docker-sandbox.js';
 import { getDurableQueueStatus } from '../server/engine/durable-queue.js';
-import { generateRepoMap } from '../server/services/repo-map-service.js';
+import { ensureRepoMapAstReady, generateRepoMap } from '../server/services/repo-map-service.js';
 import { runWaveDynamicReplan } from '../server/engine/dynamic-replanner.js';
 import { getFactoryEvalScorecard, runFactoryEvalSuite } from '../server/services/eval-service.js';
 import { syncPrFeedbackViaGh } from '../server/services/pr-feedback-service.js';
@@ -957,8 +957,22 @@ export function createMcpServer(): McpServer {
         if (!row) {
           return { content: [{ type: 'text', text: `Error: Pipeline not found: ${pipelineId}` }], isError: true };
         }
+        await ensureRepoMapAstReady();
         const map = generateRepoMap(row.working_dir, { forceRefresh: true, writeFile });
-        return { content: [{ type: 'text', text: JSON.stringify({ fileCount: map.fileCount, symbolCount: map.symbolCount, routeCount: map.routeCount, gitHead: map.gitHead, markdown: map.markdown }, null, 2) }] };
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              astMode: map.astMode,
+              fileCount: map.fileCount,
+              symbolCount: map.symbolCount,
+              routeCount: map.routeCount,
+              importEdgeCount: map.importEdgeCount,
+              gitHead: map.gitHead,
+              markdown: map.markdown,
+            }, null, 2),
+          }],
+        };
       } catch (err) {
         return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
       }

@@ -374,6 +374,8 @@ export function buildDockerRunArgs(options: {
       const configHost = join(localDotGit, 'config');
       if (existsSync(hooksHost) && !UNSAFE_MOUNT_CHARS_RE.test(hooksHost)) {
         args.push('--mount', `type=bind,source=${hooksHost},target=/workspace/.git/hooks,readonly`);
+      } else {
+        args.push('--mount', 'type=tmpfs,destination=/workspace/.git/hooks,readonly,tmpfs-size=4096');
       }
       if (existsSync(configHost) && !UNSAFE_MOUNT_CHARS_RE.test(configHost)) {
         args.push('--mount', `type=bind,source=${configHost},target=/workspace/.git/config,readonly`);
@@ -456,9 +458,12 @@ export function buildAgentContainerArgs(options: {
   const overlayReadOnlyGitGuards = (gitDirHost: string, gitDirTarget: string): void => {
     const hooksHost = join(gitDirHost, 'hooks');
     const configHost = join(gitDirHost, 'config');
+    const hooksTarget = join(gitDirTarget, 'hooks');
     try {
       if (existsSync(hooksHost) && !UNSAFE_MOUNT_CHARS_RE.test(hooksHost)) {
-        dockerArgs.push('--mount', `type=bind,source=${hooksHost},target=${join(gitDirTarget, 'hooks')},readonly`);
+        dockerArgs.push('--mount', `type=bind,source=${hooksHost},target=${hooksTarget},readonly`);
+      } else if (!UNSAFE_MOUNT_CHARS_RE.test(hooksTarget)) {
+        dockerArgs.push('--mount', `type=tmpfs,destination=${hooksTarget},readonly,tmpfs-size=4096`);
       }
       if (existsSync(configHost) && !UNSAFE_MOUNT_CHARS_RE.test(configHost)) {
         dockerArgs.push('--mount', `type=bind,source=${configHost},target=${join(gitDirTarget, 'config')},readonly`);

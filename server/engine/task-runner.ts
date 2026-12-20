@@ -36,6 +36,7 @@ import {
   describeTriggerEvent,
   getNextAttemptNumber,
   getOrCreateActiveCycle,
+  getPendingFollowUpContent,
   inferAttemptContext,
   reopenCycle,
   setCycleStatus,
@@ -1581,6 +1582,15 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       );
     recalcPipelineStatus(task.pipeline_id);
     return;
+  }
+
+  // Hydrate any unattached queued follow-up / steering directive when runTask is invoked
+  // later by dependency cascade or durable crash recovery without an explicit followUpPrompt arg.
+  if (!followUpPrompt?.trim()) {
+    const pendingFollowUp = getPendingFollowUpContent(taskId);
+    if (pendingFollowUp) {
+      followUpPrompt = pendingFollowUp;
+    }
   }
 
   const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(task.agent_id) as AgentRow | undefined;

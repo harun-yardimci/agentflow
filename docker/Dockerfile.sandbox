@@ -36,5 +36,6 @@ RUN git config --system --add safe.directory '*' \
   && chmod 1777 /tmp /workspace
 
 WORKDIR /workspace
+USER node
 
 CMD ["bash"]

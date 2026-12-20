@@ -58,7 +58,7 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
       return () => clearInterval(attentionPoll);
     }
 
-    const source = new EventSource('/api/events/stream');
+    const source = new EventSource('/api/events/stream', { withCredentials: true });
 
     source.addEventListener('connected', () => {
       setConnected(true);

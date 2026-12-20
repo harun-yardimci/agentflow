@@ -331,6 +331,32 @@ export function queuePendingFollowUp(data: {
   };
 }
 
+/**
+ * Retrieve the latest unattached queued follow-up / steering directive for a task,
+ * so deferred runs (waiting on deps or resumed after crash/restart) never drop operator guidance.
+ */
+export function getPendingFollowUpContent(taskId: string): string | null {
+  try {
+    const db = getDb();
+    const row = db.prepare(`
+      SELECT cm.content
+      FROM conversation_messages cm
+      INNER JOIN task_cycles tc ON tc.id = cm.cycle_id
+      WHERE cm.task_id = ?
+        AND cm.run_id IS NULL
+        AND cm.role = 'user'
+        AND cm.message_type = 'follow_up'
+        AND tc.status != 'closed'
+      ORDER BY cm.created_at DESC
+      LIMIT 1
+    `).get(taskId) as { content: string } | undefined;
+    const trimmed = row?.content?.trim();
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function attachPendingFollowUpToRun(data: {
   taskId: string;
   cycleId: string;

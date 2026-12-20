@@ -86,13 +86,22 @@ const {
 } = await import('../server/services/github-delivery-service.js');
 const { getTaskLiveDiff, steerTaskMidRun } = await import('../server/engine/pipeline-runner.js');
 const {
+  checkLoginRateLimit,
+  clearLoginFailures,
   disableRemoteAuth,
+  recordLoginFailure,
   remoteAuthMiddleware,
+  resetLoginRateLimiter,
   resolveActiveApiToken,
   rotateRemoteApiToken,
   setActiveBindHost,
   verifyTokenConstantTime,
 } = await import('../server/middleware/auth-middleware.js');
+const {
+  attachPendingFollowUpToRun,
+  getOrCreateActiveCycle,
+  getPendingFollowUpContent,
+} = await import('../server/services/task-cycle-service.js');
 const { isLoopbackUrl } = await import('../server/engine/browser-qa-runner.js');
 
 function git(cwd: string, args: string[]): string {
@@ -1098,5 +1107,73 @@ createServer((_req, res) => {
     const noWtDiff = await getTaskLiveDiff('t_no_wt');
     expect(noWtDiff.changedFilesCount).toBe(0);
     expect(noWtDiff.workingDir).toBe('');
+
+    // 6. Missing .git/hooks dir still mounts readonly tmpfs overlay in both Agent & Gate Docker sandboxes
+    rmSync(join(gitRepo, '.git', 'hooks'), { recursive: true, force: true });
+    const noHooksAgentArgs = buildAgentContainerArgs({
+      workingDir: gitRepo,
+      command: 'claude',
+      cliArgs: ['-p', 'hi'],
+    });
+    expect(noHooksAgentArgs.some((a) => a.includes('type=tmpfs,destination=/workspace/.git/hooks,readonly'))).toBe(true);
+    const noHooksGateArgs = buildDockerRunArgs({
+      workingDir: gitRepo,
+      shellCommand: 'npm test',
+    });
+    expect(noHooksGateArgs.some((a) => a.includes('type=tmpfs,destination=/workspace/.git/hooks,readonly'))).toBe(true);
+
+    // 7. Deferred steering directive persists in pending follow-up until attached to a run
+    testDb.prepare(`
+      INSERT INTO tasks (id, pipeline_id, name, agent_id, model, approval, status, stage, input)
+      VALUES
+        ('t_dep_wait', 'p_iso', 'Blocker', 'developer', 'codex:gpt-6.2-sol', 'auto', 'queued', 0, 'First'),
+        ('t_steered_wait', 'p_iso', 'Dependent', 'developer', 'codex:gpt-6.2-sol', 'auto', 'queued', 1, 'Second')
+    `).run();
+    testDb.prepare("INSERT INTO task_deps (task_id, depends_on_task_id) VALUES ('t_steered_wait', 't_dep_wait')").run();
+    const deferredSteer = steerTaskMidRun('t_steered_wait', 'Preserve backwards compatibility with v2 API');
+    expect(deferredSteer.status).toBe('waiting_deps');
+    const pendingDirective = getPendingFollowUpContent('t_steered_wait');
+    expect(pendingDirective).toContain('Preserve backwards compatibility with v2 API');
+
+    const cycle = getOrCreateActiveCycle('t_steered_wait', 'executor');
+    testDb.prepare(`
+      INSERT INTO execution_runs (id, task_id, cycle_id, attempt, status, started_at)
+      VALUES ('run_consumed_1', 't_steered_wait', ?, 1, 'running', '2026-12-20T00:00:00Z')
+    `).run(cycle.id);
+    attachPendingFollowUpToRun({
+      taskId: 't_steered_wait',
+      cycleId: cycle.id,
+      runId: 'run_consumed_1',
+      content: pendingDirective!,
+    });
+    expect(getPendingFollowUpContent('t_steered_wait')).toBeNull();
+
+    // 8. Login rate limiter rejects brute force with 429 and trailing-slash public paths normalize cleanly
+    resetLoginRateLimiter();
+    try {
+      for (let i = 0; i < 10; i++) {
+        recordLoginFailure('203.0.113.9');
+      }
+      expect(() => checkLoginRateLimit('203.0.113.9')).toThrow(/Too many failed sign-in attempts/);
+      clearLoginFailures('203.0.113.9');
+      expect(() => checkLoginRateLimit('203.0.113.9')).not.toThrow();
+
+      rotateRemoteApiToken();
+      let trailingSlashAllowed = false;
+      const req = {
+        baseUrl: '/api',
+        path: '/auth/status/',
+        method: 'GET',
+        query: {},
+        header: () => undefined,
+      } as unknown as Parameters<typeof remoteAuthMiddleware>[0];
+      remoteAuthMiddleware(req, {} as Parameters<typeof remoteAuthMiddleware>[1], (err?: unknown) => {
+        if (!err) trailingSlashAllowed = true;
+      });
+      expect(trailingSlashAllowed).toBe(true);
+    } finally {
+      resetLoginRateLimiter();
+      disableRemoteAuth();
+    }
   });
 });

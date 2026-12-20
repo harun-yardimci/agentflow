@@ -5,6 +5,63 @@ import { decrypt, encrypt } from '../lib/crypto.js';
 import { AppError } from './error-handler.js';
 
 const SESSION_COOKIE_NAME = 'af_session';
+const LOGIN_RATE_WINDOW_MS = 15 * 60_000;
+const LOGIN_MAX_FAILURES = 10;
+
+interface LoginFailureBucket {
+  count: number;
+  windowStart: number;
+}
+
+const loginFailuresByIp = new Map<string, LoginFailureBucket>();
+
+function normalizeRoutePath(pathStr: string): string {
+  const cleaned = pathStr.replace(/\/+$/, '');
+  return cleaned || '/';
+}
+
+export function getLoginClientKey(req: Request): string {
+  return (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+}
+
+export function checkLoginRateLimit(clientKey: string): void {
+  const now = Date.now();
+  const bucket = loginFailuresByIp.get(clientKey);
+  if (!bucket) return;
+  if (now - bucket.windowStart >= LOGIN_RATE_WINDOW_MS) {
+    loginFailuresByIp.delete(clientKey);
+    return;
+  }
+  if (bucket.count >= LOGIN_MAX_FAILURES) {
+    const retrySec = Math.max(1, Math.ceil((LOGIN_RATE_WINDOW_MS - (now - bucket.windowStart)) / 1000));
+    throw new AppError(429, `Too many failed sign-in attempts — retry in ${retrySec}s`);
+  }
+}
+
+export function recordLoginFailure(clientKey: string): void {
+  const now = Date.now();
+  if (loginFailuresByIp.size > 500) {
+    for (const [k, b] of loginFailuresByIp.entries()) {
+      if (now - b.windowStart >= LOGIN_RATE_WINDOW_MS) {
+        loginFailuresByIp.delete(k);
+      }
+    }
+  }
+  const existing = loginFailuresByIp.get(clientKey);
+  if (!existing || now - existing.windowStart >= LOGIN_RATE_WINDOW_MS) {
+    loginFailuresByIp.set(clientKey, { count: 1, windowStart: now });
+  } else {
+    existing.count += 1;
+  }
+}
+
+export function clearLoginFailures(clientKey: string): void {
+  loginFailuresByIp.delete(clientKey);
+}
+
+export function resetLoginRateLimiter(): void {
+  loginFailuresByIp.clear();
+}
 
 let activeBindHost = process.env.AGENTFLOW_HOST?.trim() || '127.0.0.1';
 
@@ -120,7 +177,7 @@ export function extractRequestToken(req: Request): string {
   if (cookies[SESSION_COOKIE_NAME]) return cookies[SESSION_COOKIE_NAME]!;
 
   // EventSource cannot set custom headers cross-origin; allow query token strictly on SSE stream routes
-  const fullPath = `${req.baseUrl}${req.path}`;
+  const fullPath = normalizeRoutePath(`${req.baseUrl}${req.path}`);
   if (req.method === 'GET' && (fullPath === '/api/events/stream' || fullPath === '/mcp/sse')) {
     const qTok = typeof req.query.token === 'string' ? req.query.token.trim() : '';
     if (qTok) return qTok;
@@ -213,7 +270,7 @@ const PUBLIC_API_PATHS = new Set([
  * Always fails closed when auth is enabled but the stored token cannot be decrypted.
  */
 export function remoteAuthMiddleware(req: Request, _res: Response, next: NextFunction): void {
-  const fullPath = `${req.baseUrl}${req.path}`;
+  const fullPath = normalizeRoutePath(`${req.baseUrl}${req.path}`);
   if (PUBLIC_API_PATHS.has(fullPath)) {
     next();
     return;
