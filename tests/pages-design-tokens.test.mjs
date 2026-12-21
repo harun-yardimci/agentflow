@@ -1,55 +1,77 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import test from 'node:test';
 
-async function readSource(path) {
-  return readFile(join(process.cwd(), path), 'utf8');
+function readSource(path) {
+  return readFile(new URL(`../src/components/${path}`, import.meta.url), 'utf8');
 }
 
-test('AgentsPage uses responsive directory, stats and shared ui controls', async () => {
-  const source = await readSource('src/components/agents/AgentsPage.tsx');
+// Match utilities on the same grid without depending on class order or spacing.
+function assertGrid(source, ...columns) {
+  const sections = [...source.matchAll(/<section\s+className="([^"]+)"/g)];
+  assert.ok(sections.some(([, classes]) => {
+    const tokens = classes.split(/\s+/);
+    return ['grid', ...columns].every(token => tokens.includes(token));
+  }), `Missing responsive grid with ${columns.join(', ')}`);
+}
 
-  assert.match(source, /Agent Directory/);
-  assert.match(source, /Manage agent roles, status visibility, and default model assignment\./);
-  assert.match(source, /grid grid-cols-2 gap-3 lg:grid-cols-4/);
-  assert.match(source, /Search agents, ids or prompts/);
-  assert.match(source, /<AgentCard/);
-  assert.match(source, /<EmptyState/);
-  assert.match(source, /if \(!agents\.some\(\(agent\) => agent\.id === selectedId\)\)/);
+test('AgentsPage shows crew stats, search, responsive cards and a selected member editor', async () => {
+  const source = await readSource('agents/AgentsPage.tsx');
+
+  assert.match(source, /Crew Directory/);
+  assertGrid(source, 'grid-cols-2', 'lg:grid-cols-4');
+  assert.match(source, /<Input\b[^<]*placeholder="Search crew members/);
+  assert.match(source, /<AgentCard\b[^<]*layout="row"/);
+  assert.match(source, /<AgentCard\b[^<]*layout="card"/);
+  assert.match(source, /onQuickAssign=\{handleQuickAssign\}/);
+  assert.match(source, /<EmptyState\b/);
+  assert.match(source, /agents\.find\([^;]*?\.id === selectedId\)\s*\?\? null/);
+  assert.match(source, /selectedAgent\s*&&\s*\(\s*<AgentEditModal\b[^<]*agent=\{selectedAgent\}/);
 });
 
-test('ModelsPage composes ModelCard and ActivityLog with provider detection', async () => {
-  const source = await readSource('src/components/models/ModelsPage.tsx');
+test('ModelsPage shows provider detection, responsive model cards and recent usage', async () => {
+  const source = await readSource('models/ModelsPage.tsx');
 
   assert.match(source, /Model Configuration/);
   assert.match(source, /Re-detect Providers/);
-  assert.match(source, /grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3/);
-  assert.match(source, /<ModelCard/);
-  assert.match(source, /<ActivityLog entries=\{activityEntries\} \/>/);
+  assertGrid(source, 'grid-cols-1', 'md:grid-cols-2', 'xl:grid-cols-3');
+  assert.match(source, /<ModelCard\b[^<]*onRecheck=\{detectProviders\}/);
+  assert.match(source, /Recent Usage/);
+  assert.match(source, /recentUsage\.length === 0 \?\s*\(\s*<EmptyState/);
   assert.match(source, /No model usage yet/);
+  const usage = source.slice(source.indexOf('Recent Usage'));
+  const mobile = usage.search(/className="[^"]*\bmd:hidden\b/);
+  assert.ok(mobile > 0, 'Missing mobile usage list');
+  for (const layout of [usage.slice(0, mobile), usage.slice(mobile)]) {
+    assert.match(layout, /recentUsage\.map\(/);
+    assert.match(layout, /\{item\.costLabel\}/);
+  }
 });
 
-test('SettingsPage is tabbed and uses shared form primitives', async () => {
-  const source = await readSource('src/components/settings/SettingsPage.tsx');
+test('SettingsPage pairs each tab with content and keeps save, reset and security controls', async () => {
+  const source = await readSource('settings/SettingsPage.tsx');
 
-  assert.match(source, /Runtime configuration, notifications, and MCP integration\./);
-  assert.match(source, /<Tabs/);
-  assert.match(source, /<TabsTrigger value="runtime">Runtime<\/TabsTrigger>/);
-  assert.match(source, /<TabsTrigger value="notifications">Notifications<\/TabsTrigger>/);
-  assert.match(source, /<TabsTrigger value="integrations">Integrations<\/TabsTrigger>/);
+  assert.match(source, /<Tabs\b/);
+  for (const tab of ['runtime', 'autonomy', 'notifications', 'integrations']) {
+    assert.match(source, new RegExp(`<TabsTrigger\\b[^>]*value="${tab}"`));
+    assert.match(source, new RegExp(`<TabsContent\\b[^>]*value="${tab}"`));
+  }
+  assert.match(source, /<Input\b/);
+  assert.match(source, /<ToggleSwitch\b/);
   assert.match(source, /Save Changes/);
   assert.match(source, /Reset Changes/);
   assert.match(source, /Security Warning/);
 });
 
-test('LogPanel adds filtering, readable timestamps and typed badges', async () => {
-  const source = await readSource('src/components/pipelines/LogPanel.tsx');
+test('LogPanel filters logs and displays their date, time and type', async () => {
+  const source = await readSource('pipelines/LogPanel.tsx');
 
   assert.match(source, /Activity Log/);
   assert.match(source, /Search logs/);
-  assert.match(source, /LOG_FILTERS/);
-  assert.match(source, /formatLogTime/);
-  assert.match(source, /splitHighlightedTokens/);
+  assert.match(source, /LOG_FILTERS\.map\(/);
+  assert.match(source, /\.toLocaleDateString\(/);
+  assert.match(source, /\.toLocaleTimeString\(/);
+  assert.match(source, /<Badge\b[^>]*tone=\{TYPE_TONE\[log\.type\]\}/);
+  assert.match(source, /splitHighlightedTokens\(log\.msg\)/);
   assert.match(source, /No logs match the current filter\./);
 });

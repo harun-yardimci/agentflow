@@ -28,6 +28,7 @@
     "mcp": "tsx mcp/index.ts",
     "prepack": "npm run build",
     "test": "vitest run",
+    "posttest": "node --test tests/pages-design-tokens.test.mjs tests/pipeline-ui-consistency.test.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.server.json"
