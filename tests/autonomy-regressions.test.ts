@@ -362,6 +362,97 @@ describe('Docker outage recovery', () => {
     `);
   });
 
+  function crashedDockerTask() {
+    const container = { id: 'd'.repeat(64), engineId: 'original' };
+    expect(claimDurableLease('a', 'p', 'A')).toBe(true);
+    db.exec("INSERT INTO task_cycles(id,task_id,cycle_number,status,started_at) VALUES('cycle','a',1,'running','now')");
+    db.prepare("INSERT INTO execution_runs(id,task_id,cycle_id,started_at,status,metadata_json) VALUES('old','a','cycle','now','running',?)")
+      .run(JSON.stringify({ agentContainer: container }));
+    db.exec(`
+      UPDATE pipelines SET status='running';
+      UPDATE tasks SET status='running', current_run_id='old', iteration=1;
+    `);
+    vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('Dead worker'), { code: 'ESRCH' });
+    });
+    return container;
+  }
+
+  it('parks a dead worker on startup before Docker and resumes on the first healthy heartbeat', async () => {
+    const container = crashedDockerTask();
+    const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(sandboxStatus(false));
+    const cleanup = vi.spyOn(agentContainer, 'removeInterruptedAgent').mockRejectedValue(new Error('Docker offline'));
+    const resume = vi.fn(() => ({ started: ['a'] }));
+    await recoverDurableQueue({ startupMode: true, resumePipeline: resume });
+    expect(pipeline()).toBe('queued');
+    expect(db.prepare('SELECT status,iteration,retry_count,current_run_id FROM tasks').get())
+      .toEqual({ status: 'queued', iteration: 0, retry_count: 0, current_run_id: null });
+    expect(db.prepare('SELECT status FROM execution_runs').pluck().get()).toBe('interrupted');
+    expect(db.prepare('SELECT status FROM task_cycles').pluck().get()).toBe('queued');
+    expect(db.prepare('SELECT status,docker_wait_run_id,lease_owner,heartbeat_at FROM durable_queue').get())
+      .toEqual({ status: 'pending', docker_wait_run_id: 'old', lease_owner: null, heartbeat_at: null });
+    expect(claimDurableLease('a')).toBe(false);
+    expect(startPipeline('p').blocked).toContain('Docker');
+
+    // A second restart during the outage must preserve the same wait and budget.
+    await recoverDurableQueue({ startupMode: true, resumePipeline: resume });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      startDurableQueueHeartbeat(() => [], resume);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(resume).not.toHaveBeenCalled();
+      check.mockResolvedValue(sandboxStatus(true));
+      cleanup.mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(cleanup).toHaveBeenLastCalledWith('old', container, expect.any(Function));
+      expect(resume).toHaveBeenCalledExactlyOnceWith('p');
+      expect(claimDurableLease('a')).toBe(true);
+    } finally {
+      stopDurableQueueHeartbeat();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['owner changed', 'healthy engine', 'exhausted'])('does not park an unsafe lease (%s)', async scenario => {
+    crashedDockerTask();
+    if (scenario === 'exhausted') db.exec('UPDATE durable_queue SET attempts = max_attempts');
+    vi.spyOn(agentContainer, 'removeInterruptedAgent').mockRejectedValue(new Error('Cannot confirm previous agent'));
+    vi.spyOn(sandbox, 'getDockerSandboxStatus').mockImplementation(async () => {
+      if (scenario === 'owner changed') db.exec("UPDATE durable_queue SET lease_owner='peer:123'");
+      return sandboxStatus(scenario === 'healthy engine');
+    });
+    const resume = vi.fn(() => ({ started: ['a'] }));
+    await recoverDurableQueue({ startupMode: true, resumePipeline: resume });
+    expect(resume).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT status,docker_wait_run_id FROM durable_queue').get())
+      .toEqual({ status: 'leased', docker_wait_run_id: null });
+    expect(db.prepare('SELECT status,iteration FROM tasks').get()).toEqual({ status: 'running', iteration: 1 });
+  });
+
+  it('preserves the iteration of a completed run awaiting verification on restart', async () => {
+    crashedDockerTask();
+    db.exec("UPDATE execution_runs SET status='completed'");
+    await recoverDurableQueue({ startupMode: true, autoResume: false });
+    expect(db.prepare('SELECT status,iteration FROM tasks').get()).toEqual({ status: 'queued', iteration: 1 });
+  });
+
+  it.each([false, true])('refunds only the interrupted iteration at the task limit (Docker online: %s)', async online => {
+    crashedDockerTask();
+    db.exec('UPDATE tasks SET iteration=3, max_iterations=3, retry_count=1');
+    const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(sandboxStatus(online));
+    const cleanup = vi.spyOn(agentContainer, 'removeInterruptedAgent').mockResolvedValue(undefined);
+    if (!online) cleanup.mockRejectedValueOnce(new Error('Docker offline'));
+    const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(success);
+    await recoverDurableQueue({ startupMode: true, autoResume: false });
+    expect(db.prepare('SELECT iteration,retry_count FROM tasks').get()).toEqual({ iteration: 2, retry_count: 1 });
+    check.mockResolvedValue(sandboxStatus(true));
+    await recoverDurableQueue({ resumePipeline: startPipeline });
+    await idle();
+    expect(cli).toHaveBeenCalledTimes(1);
+    expect(db.prepare('SELECT status,iteration FROM tasks').get()).toEqual({ status: 'completed', iteration: 3 });
+    expect(db.prepare('SELECT status,attempts FROM durable_queue').all()).toEqual([{ status: 'completed', attempts: 2 }]);
+  });
+
   it.each(['exit', 'startup'])('keeps an interrupted job pending without spending retries (%s)', async (phase) => {
     const check = vi.spyOn(sandbox, 'getDockerSandboxStatus').mockResolvedValue(sandboxStatus(false));
     const cli = vi.spyOn(CLIExecutor.prototype, 'execute').mockResolvedValue(success);

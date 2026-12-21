@@ -254,15 +254,20 @@ export function refreshDurableHeartbeats(activeTaskIds: string[]): number {
 
 /** Release the worker slot, but keep the same durable job until the daemon can be verified. */
 export function deferDockerJob(taskId: string, runId: string): boolean {
+  return parkDockerLease(taskId, runId, LEASE_OWNER);
+}
+
+/** The caller holds the write lock and has verified the owner and current run. */
+function parkDockerLease(taskId: string, runId: string, owner: string | null): boolean {
   const db = getDb();
   const now = new Date().toISOString();
   const result = db.prepare(`
     UPDATE durable_queue
     SET status = 'pending', lease_owner = NULL, leased_at = NULL, heartbeat_at = NULL,
         docker_wait_run_id = ?, last_error = 'Waiting for Docker', updated_at = ?
-    WHERE task_id = ? AND status = 'leased' AND lease_owner = ?
+    WHERE task_id = ? AND status = 'leased' AND lease_owner IS ?
       AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'running' AND current_run_id = ?)
-  `).run(runId, now, taskId, LEASE_OWNER, taskId, runId);
+  `).run(runId, now, taskId, owner, taskId, runId);
   if (!result.changes) return false;
   db.prepare(`
     UPDATE tasks SET status = 'queued', iteration = MAX(0, iteration - 1), current_run_id = NULL
@@ -485,6 +490,7 @@ export async function recoverDurableQueue(options?: {
   `);
   const trackedRuns = () => tracked.all() as Array<{ id: string; task_id: string; container: string }>;
   const cleared = new Set<string>();
+  const unverified = new Set<string>();
   const stillRunning = db.prepare("SELECT 1 FROM execution_runs WHERE id = ? AND status = 'running'");
   const orphanCandidates = options?.dockerOnly ? [] : trackedRuns();
   await Promise.all(orphanCandidates.map(async (run) => {
@@ -494,15 +500,20 @@ export async function recoverDurableQueue(options?: {
         !!stillRunning.get(run.id) && canReclaim(run.task_id));
       cleared.add(run.id);
     } catch (err) {
+      unverified.add(run.id);
       console.warn(`[DurableQueue] Deferring recovery of ${run.id}:`, (err as Error).message);
     }
   }));
+  // A failed ownership check on a healthy engine must never release a lease.
+  const docker = unverified.size ? await getDockerSandboxStatus(true) : null;
+  const dockerOffline = docker?.agentSandboxEnabled && !docker.available;
 
   db.transaction(() => {
     const insertLog = db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)');
 
     // Re-read under the lock to include any runs registered during Docker cleanup.
-    const blockedTasks = new Set(trackedRuns().filter(r => !cleared.has(r.id)).map(r => r.task_id));
+    const blockedRuns = trackedRuns().filter(r => !cleared.has(r.id));
+    const blockedTasks = new Set(blockedRuns.map(r => r.task_id));
 
     const releaseDockerJob = db.prepare(`
       UPDATE durable_queue SET docker_wait_run_id = NULL, last_error = NULL, available_at = ?, updated_at = ?
@@ -571,7 +582,29 @@ export async function recoverDurableQueue(options?: {
     }>;
 
     for (const lease of staleLeases) {
-      if (blockedTasks.has(lease.task_id) || !canReclaim(lease.task_id)) continue;
+      if (!canReclaim(lease.task_id)) continue;
+      if (blockedTasks.has(lease.task_id)) {
+        // The owner died before it could persist the Docker wait. Keep the exact
+        // run as a fence until the heartbeat can verify the original engine.
+        if (!dockerOffline || lease.attempts >= lease.max_attempts) continue;
+        const runs = blockedRuns.filter(r => r.task_id === lease.task_id);
+        if (runs.length !== 1 || !unverified.has(runs[0].id)) continue;
+        const runId = runs[0].id;
+        if (!parkDockerLease(lease.task_id, runId, lease.lease_owner)) continue;
+        db.prepare(`
+          UPDATE execution_runs SET status = 'interrupted', completed_at = ?,
+            error_message = COALESCE(error_message, 'Process restarted while Docker was unavailable')
+          WHERE id = ? AND status = 'running'
+        `).run(now, runId);
+        db.prepare(`
+          UPDATE task_cycles SET status = 'queued'
+          WHERE id = (SELECT cycle_id FROM execution_runs WHERE id = ?) AND status = 'running'
+        `).run(runId);
+        recalcOnlyPipelines.add(lease.pipeline_id);
+        insertLog.run(lease.pipeline_id, logTimestamp(), 'warning',
+          `[DurableQueue] '${lease.task_name}' interrupted on restart — waiting for Docker`);
+        continue;
+      }
       expiredLeases++;
       if (lease.attempts >= lease.max_attempts) {
         exhaustedTaskIds.add(lease.task_id);
@@ -628,7 +661,9 @@ export async function recoverDurableQueue(options?: {
       recoveredTasks++;
       affectedPipelines.add(task.pipeline_id);
 
-      // Mark orphaned running execution_run as interrupted (preserving session_id for CLI resume)
+      // Refund exactly the current, interrupted attempt. A completed run awaiting
+      // verification must keep its iteration even if the server exited.
+      const interrupted = task.current_run_id && stillRunning.get(task.current_run_id);
       db.prepare(`
         UPDATE execution_runs
         SET status = 'interrupted',
@@ -639,8 +674,8 @@ export async function recoverDurableQueue(options?: {
 
       // Keep worktree_path intact so the agent resumes on the same branch/worktree!
       db.prepare(
-        "UPDATE tasks SET status = 'queued', current_run_id = NULL WHERE id = ? AND status = 'running'",
-      ).run(task.id);
+        "UPDATE tasks SET status = 'queued', iteration = MAX(0, iteration - ?), current_run_id = NULL WHERE id = ? AND status = 'running'",
+      ).run(interrupted ? 1 : 0, task.id);
 
       insertLog.run(
         task.pipeline_id,
