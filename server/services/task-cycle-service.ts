@@ -44,6 +44,7 @@ interface ExecutionRunRow {
   pricing_snapshot_json?: string | null;
   duration_ms?: number | null;
   exit_code?: number | null;
+  error_message?: string | null;
   agent_id: string | null;
   provider: string | null;
   model_used: string | null;

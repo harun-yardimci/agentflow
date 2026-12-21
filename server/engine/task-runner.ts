@@ -77,6 +77,7 @@ import { extractQuestion, buildAllowResponse, buildDenyResponse, type ControlReq
 import { copyToWorktree, buildPromptWithAttachments, isImageMime } from '../services/attachment-service.js';
 import {
   buildCycleSummary,
+  buildConversationContext,
   materializeContextPacketFiles,
   buildPromptContextBlock,
   type ContextPacketSourceType,
@@ -150,34 +151,6 @@ interface PromptContextItem {
   title: string;
 }
 
-function buildCycleHistorySection(taskId: string, cycleId: string): string | null {
-  const db = getDb();
-  const messages = db.prepare(`
-    SELECT role, message_type, content
-    FROM conversation_messages
-    WHERE task_id = ? AND cycle_id = ?
-    ORDER BY created_at ASC
-    LIMIT 24
-  `).all(taskId, cycleId) as { role: string; message_type: string; content: string }[];
-
-  if (messages.length === 0) return null;
-
-  const lines = messages.map((message) => {
-    const label = message.role === 'assistant'
-      ? 'Assistant'
-      : message.role === 'user'
-        ? 'User'
-        : 'System';
-    const trimmed = message.content.trim();
-    const content = trimmed.length > 700
-      ? trimmed.slice(0, 700) + '\n... (truncated)'
-      : trimmed;
-    return `### ${label} (${message.message_type})\n${content}`;
-  });
-
-  return `## Current Cycle History\n${lines.join('\n\n')}`;
-}
-
 function buildPromptContextSection(
   task: TaskRow,
   sectionTitle: string,
@@ -204,7 +177,7 @@ function buildPromptContextSection(
 }
 
 /** Assemble the full prompt for a task, including context from dependencies */
-function assembleInput(
+export function assembleInput(
   task: TaskRow,
   agent: AgentRow,
   options?: {
@@ -443,6 +416,7 @@ function assembleInput(
   }
 
   // 4. Current cycle context
+  let conversation = '';
   if (options?.cycleId) {
     const cycleRow = db.prepare(
       'SELECT cycle_number, summary FROM task_cycles WHERE id = ?'
@@ -471,33 +445,35 @@ function assembleInput(
       }
     }
 
-    const cycleHistory = buildCycleHistorySection(task.id, options.cycleId);
-    if (cycleHistory) {
-      const historySection = buildPromptContextSection(
-        task,
-        'Current Cycle History',
-          [{
-          allowCompaction: options?.allowContextCompaction,
-          content: cycleHistory.replace(/^## Current Cycle History\n/, ''),
-          maxLines: 20,
-          maxTokens: 420,
-          sourceKey: options.cycleId,
-          sourceType: 'cycle_history',
-          title: `Run #${cycleRow?.cycle_number ?? '?'}`,
-        }],
-        options.cycleId,
-      );
-      if (historySection) {
-        parts.push(historySection);
-      }
+    // The pending follow-up is supplied separately as Latest User Follow-up.
+    // Keep provider events, transient drafts and tool output out of the transcript.
+    const messages = db.prepare(`
+      SELECT role, content
+      FROM conversation_messages
+      WHERE task_id = ? AND cycle_id = ?
+        AND ((role = 'user' AND (message_type != 'follow_up' OR run_id IS NOT NULL))
+          OR (role = 'assistant' AND message_type = 'final_answer'))
+      ORDER BY created_at ASC, rowid ASC
+    `).all(task.id, options.cycleId) as { role: 'user' | 'assistant'; content: string }[];
+    if (messages.length) {
+      conversation = buildConversationContext({
+        pipelineId: task.pipeline_id,
+        taskId: task.id,
+        cycleId: options.cycleId,
+        messages,
+        includePacket: options.allowContextCompaction !== false,
+      });
     }
   }
 
-  // 5. Previous run context (injects previous output regardless of status)
-  {
+  // 5. Follow-ups can reset attempt to 1. Only attempt_number advances within the cycle.
+  if (options?.cycleId) {
     const lastRun = db.prepare(
-      "SELECT parsed_output, stdout, stderr, status, error_message, exit_code, duration_ms, model_used FROM execution_runs WHERE task_id = ? AND status != 'running' ORDER BY attempt DESC LIMIT 1"
-    ).get(task.id) as {
+      `SELECT parsed_output, stdout, stderr, status, error_message, exit_code, duration_ms, model_used
+       FROM execution_runs
+       WHERE task_id = ? AND cycle_id = ? AND status != 'running'
+       ORDER BY COALESCE(attempt_number, attempt) DESC, started_at DESC, rowid DESC LIMIT 1`
+    ).get(task.id, options.cycleId) as {
       parsed_output: string | null;
       stdout: string | null;
       stderr: string | null;
@@ -629,9 +605,10 @@ function assembleInput(
     FROM memory
     WHERE pipeline_id = ?
       AND layer IN ('project', 'artifact', 'cycle')
+      AND instr(key, ?) != 1
     ORDER BY created_at ASC
     LIMIT 20
-  `).all(task.pipeline_id) as { layer: string; key: string; value: string }[];
+  `).all(task.pipeline_id, `task:${task.id}:cycle:`) as { layer: string; key: string; value: string }[];
 
   if (memoryRows.length > 0) {
     const memoryStr = memoryRows.map((row) => `- [${row.layer}] ${row.key}: ${row.value}`).join('\n');
@@ -660,10 +637,11 @@ function assembleInput(
   }
 
   const currentInput = task.current_input?.trim() || task.input?.trim();
-  if (currentInput) {
+  if (currentInput && currentInput !== task.original_input?.trim()) {
     parts.push(`## Current Task Input\n${currentInput}`);
   }
 
+  if (conversation) parts.push(conversation);
   if (options?.followUpPrompt?.trim()) {
     parts.push(`## Latest User Follow-up\n${options.followUpPrompt.trim()}`);
   }

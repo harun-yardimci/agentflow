@@ -188,6 +188,7 @@ function recordJsonEvent(
 function shouldSuppressSystemEvent(obj: Record<string, unknown>): boolean {
   const subtype = typeof obj.subtype === 'string' ? obj.subtype : '';
   return subtype === 'api_retry'
+    || subtype === 'thinking_tokens'
     || subtype === 'task_started'
     || subtype === 'task_progress'
     || subtype === 'task_notification';
@@ -504,6 +505,12 @@ function parseStructuredLine(
   }
 
   if (type === 'assistant') {
+    // Claude sends quota failures in an assistant envelope before its error result.
+    // The run error is shown separately and stdout retains the original event.
+    if (obj.error === 'rate_limit') {
+      breakAssistantSegment(state);
+      return;
+    }
     const content = (obj.message as Record<string, unknown> | undefined)?.content;
     if (Array.isArray(content)) {
       for (const block of content) {

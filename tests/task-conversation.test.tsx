@@ -172,3 +172,47 @@ it('moves a contract heading with its block and preserves the text that follows 
   expect(text).toContain('**Decision:** Validate.');
   expect(entries[0]?.value).toBe('350');
 });
+
+describe('Claude quota failures', () => {
+  const quota = "You've hit your 5-hour limit · resets 12pm (UTC)";
+  const assistant = JSON.stringify({ type: 'assistant', error: 'rate_limit',
+    message: { content: [{ type: 'text', text: quota }] } });
+  const stdout = assistant + '\n' + JSON.stringify({ type: 'result', is_error: true, result: quota });
+  const failed = { ...run, model: 'claude:sonnet', provider: 'claude', status: 'failed', stdout, exitCode: 1 };
+
+  it('does not stream a provider error as an answer and retains the failure reason', () => {
+    const state = createIncrementalConversationState('r1');
+    ingestStdoutConversationChunk(state, stdout + '\n');
+    expect([...state.drafts.values()].filter(d => d.role === 'assistant')).toEqual([]);
+    expect(parseCliOutput(assistant, true).content).toBe('');
+    expect(parseCliOutput(stdout, true).content).toBe('');
+    expect(parseCliOutput(stdout)).toMatchObject({ content: quota, isError: true });
+  });
+
+  it('reclassifies a historical quota draft once, preserving real progress and the failover answer', () => {
+    const entries = rows({ attempts: [failed, { ...run, id: 'r2', attemptNumber: 2, parsedOutput: 'Ready' }],
+      messages: [message('stream_text', 'Reading'), { ...message('stream_text', quota), id: 'limit' }] });
+    expect(entries.filter(e => e.kind === 'error').map(e => e.text)).toEqual([quota]);
+    expect(conversationText(entries)).toBe('[Assistant] Reading\n\n[Assistant] Ready');
+    expect(html(entries)).toContain('role="alert"');
+  });
+
+  it('preserves legitimate discussion of a quota in a successful response', () => {
+    const entries = rows({ attempts: [{ ...failed, status: 'completed', stdout: '', exitCode: 0 }],
+      messages: [message('final_answer', quota)] });
+    expect(conversationText(entries)).toBe('[Assistant] ' + quota);
+  });
+});
+
+it('keeps Claude text blocks around thinking telemetry in a single message and copies the result once', () => {
+  const state = createIncrementalConversationState('r1');
+  const delta = (text: string) => ({ type: 'stream_event',
+    event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+  const stdout = [delta('First'), { type: 'system', subtype: 'thinking_tokens' }, delta('Correction')]
+    .map(event => JSON.stringify(event)).join('\n') + '\n';
+  ingestStdoutConversationChunk(state, stdout);
+  expect([...state.drafts.values()].filter(d => d.role === 'assistant')).toHaveLength(1);
+  const entries = rows({ attempts: [{ ...run, provider: 'claude', model: 'claude:sonnet' }],
+    messages: [message('stream_text', 'First'), message('final_answer', 'First\n\nCorrection')] });
+  expect(conversationText(entries)).toBe('[Assistant] First\n\nCorrection');
+});

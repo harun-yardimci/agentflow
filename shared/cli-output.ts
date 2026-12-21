@@ -38,7 +38,7 @@ export function parseCliOutput(raw: string, live = false): ParsedOutput {
       // Claude: { type: "result", result: "..." }
       if (parsed.type === 'result' && typeof parsed.result === 'string') {
         return {
-          content: parsed.result,
+          content: live && parsed.is_error === true ? '' : parsed.result,
           isError: parsed.is_error === true,
           meta: extractMeta(parsed),
           wasJson: true,
@@ -94,6 +94,12 @@ export function parseCliOutput(raw: string, live = false): ParsedOutput {
           break;
         }
         case 'assistant':
+          if (obj.error === 'rate_limit') {
+            for (const block of obj.message?.content ?? []) {
+              if (block?.type === 'text' && typeof block.text === 'string') errors.push(block.text);
+            }
+            break;
+          }
           if (Array.isArray(obj.message?.content)) {
             for (const block of obj.message.content) {
               if (block?.type === 'text' && typeof block.text === 'string') {
@@ -139,10 +145,10 @@ export function parseCliOutput(raw: string, live = false): ParsedOutput {
       // Partial lines are completed by subsequent polls.
     }
   }
-  if (result) return result;
+  if (result) return live && result.isError ? { ...result, content: '' } : result;
   if (!structured) return { content: trimmed, wasJson: false };
   const content = codex || gemini || pending || (live ? claude[claude.length - 1] : claude.join('\n\n')) || '';
-  if (!content && errors.length) return { content: errors.join('\n'), isError: true, wasJson: true };
+  if (!content && errors.length) return { content: live ? '' : errors.join('\n'), isError: true, wasJson: true };
   return { content, meta, wasJson: true };
 }
 

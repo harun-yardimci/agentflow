@@ -203,6 +203,7 @@ router.get('/execution/tasks/:id/cycles/:cycleId/attempts', (req, res) => {
       : null,
     durationMs: r.duration_ms ?? 0,
     exitCode: r.exit_code ?? null,
+    error: r.error_message ?? null,
     followUpPrompt: r.follow_up_prompt,
     agentId: r.agent_id,
     provider: r.provider,

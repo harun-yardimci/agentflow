@@ -86,6 +86,12 @@ function attemptEntries(run: ExecutionRun, messages: ConversationMessage[], live
   const changes = new Map<string, FileChange>();
   const complete = run.status === 'completed';
   const interrupted = run.status === 'interrupted';
+  // Older Claude transcripts saved the provider's failure as a stream draft.
+  // Match the reported error exactly so earlier progress remains visible.
+  const claude = (run.provider || run.model?.split(':')[0]) === 'claude';
+  const failedClaude = run.status === 'failed' && claude;
+  const parsed = failedClaude && !run.error ? parseCliOutput(run.stdout) : null;
+  const failure = run.error || (parsed?.isError ? parsed.content : '');
   let final: ChatEntry | undefined;
   if (interrupted && !messages.some(m => m.messageType === 'event' && /interrupt/i.test(m.content))) {
     rows.push({ kind: 'event', id: run.id + '-interrupted', text: 'Attempt ' + run.attemptNumber + ' interrupted', run });
@@ -94,6 +100,8 @@ function attemptEntries(run: ExecutionRun, messages: ConversationMessage[], live
     const { id, messageType, content: text, meta } = message;
     if (message.role === 'user') {
       rows.push({ id, text, kind: 'user', run });
+    } else if (failedClaude && messageType === 'stream_text' && failure && text.trim() === failure.trim()) {
+      diagnostics.push(message);
     } else if (messageType === 'final_answer') {
       final = { id, text: answerText(run, text), kind: 'final', run };
       for (const f of fileList(meta.changes)) changes.set(f.path, f);
@@ -137,7 +145,7 @@ function attemptEntries(run: ExecutionRun, messages: ConversationMessage[], live
 
   const lastText = rows.filter(row => row.kind === 'text').pop();
   if (run.status === 'failed' && !rows.some(row => row.kind === 'error')) {
-    rows.push({ id: run.id + '-error', kind: 'error', text: run.error || 'Execution failed. See attempt details.', run });
+    rows.push({ id: run.id + '-error', kind: 'error', text: failure || 'Execution failed. See attempt details.', run });
   }
   if (!final && complete) {
     const saved = run.parsedOutput || parseCliOutput(run.stdout).content;
@@ -153,6 +161,14 @@ function attemptEntries(run: ExecutionRun, messages: ConversationMessage[], live
     // never append a second copy or replace newer structured messages.
     if (!lastText) rows.push({ id: run.id + '-live', text: live, kind: 'text', run });
     else if (live.startsWith(lastText.text)) lastText.text = live;
+  }
+  // Older Claude runs split a single message around thinking telemetry. The
+  // result already includes these paragraphs. Never merge across a tool call.
+  if (claude && final) {
+    let start = rows.length;
+    while (start > 0 && rows[start - 1]?.kind === 'text') start--;
+    const draft = rows.slice(start).map(row => row.text.trim()).join('\n\n');
+    if (draft && (final.text === draft || final.text.startsWith(draft + '\n\n'))) rows.splice(start);
   }
   if (changes.size) rows.push({ id: run.id + '-files', text: '', kind: 'changes', files: [...changes.values()], run });
   if (final) rows.push(final);

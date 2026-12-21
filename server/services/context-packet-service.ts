@@ -25,6 +25,7 @@ export type ContextPacketStrategy =
   | 'json_outline'
   | 'log_focus'
   | 'markdown_focus'
+  | 'recent_messages'
   | 'passthrough'
   | 'text_focus';
 
@@ -632,6 +633,62 @@ export function buildPromptContextBlock(input: CompactContextInput): PromptConte
     savingsPercent: packet.savingsPercent,
     strategy,
   };
+}
+
+// Chat is chronological. Generic Markdown ranking can keep the headings
+// while dropping the actual replies, even for a short conversation.
+export function buildConversationContext(input: {
+  pipelineId: string;
+  taskId: string;
+  cycleId: string;
+  messages: { role: 'user' | 'assistant'; content: string }[];
+  includePacket: boolean;
+}): string {
+  let turn = input.messages[0]?.role === 'assistant' ? 1 : 0;
+  const messages = input.messages.map(({ role, content }) => {
+    if (role === 'user') turn++;
+    return `### Turn ${turn} — ${role === 'user' ? 'User' : 'Assistant'}\n${content.trim()}`;
+  });
+  const full = messages.join('\n\n');
+  const maxChars = 8192;
+  const recent: string[] = [];
+  let remaining = maxChars;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    let message = messages[i]!;
+    // Reserve room for the preceding question even after a very long answer.
+    const perMessage = (maxChars - 2) / 2;
+    if (message.length > perMessage) {
+      const gap = '\n…\n';
+      const head = Math.floor(perMessage / 2);
+      message = message.slice(0, head) + gap + message.slice(-(perMessage - head - gap.length));
+    }
+    if (message.length > remaining) break;
+    recent.push(message);
+    remaining -= message.length + 2;
+  }
+  const preview = recent.reverse().join('\n\n');
+  const parts = ['## Current Cycle History'];
+  if (input.includePacket) {
+    const packet = upsertStoredPacket({
+      pipelineId: input.pipelineId,
+      taskId: input.taskId,
+      cycleId: input.cycleId,
+      sourceKey: input.cycleId,
+      sourceType: 'cycle_history',
+      title: 'Current Cycle History',
+      contentHash: hashContent(full),
+      contentType: 'markdown',
+      strategy: preview === full ? 'passthrough' : 'recent_messages',
+      originalContent: full,
+      originalTokens: estimateTokens(full),
+      compactContent: preview,
+      compactTokens: estimateTokens(preview),
+    });
+    parts.push(`Full conversation in the task worktree: \`${getContextPacketRelativePath(packet.id)}\`.`);
+  }
+  if (preview !== full) parts.push('[Some conversation content omitted from this preview]');
+  parts.push(preview);
+  return parts.join('\n');
 }
 
 export function buildCycleSummary(input: {
