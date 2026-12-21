@@ -135,3 +135,11 @@ describe('parseClaudeStream', () => {
     });
   });
 });
+
+it('preserves whitespace across Gemini delta events', () => {
+  const raw = ['Mer', 'haba', ' ', 'dünya'].map(content =>
+    JSON.stringify({ type: 'message', role: 'assistant', content, delta: true })).join('\n');
+  const parsed = parseClaudeStream(raw);
+  expect(parsed.blocks).toEqual([{ type: 'text', content: 'Merhaba dünya' }]);
+  expect(parsed.result).toBe('Merhaba dünya');
+});

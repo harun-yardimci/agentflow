@@ -15,7 +15,8 @@ test('task drawers group information into consistent sections', () => {
     assert.ok(addTaskDrawer.includes(expected), `AddTaskDrawer missing section: ${expected}`);
   }
 
-  assert.ok(taskDrawer.includes('Input / Output'));
+  assert.ok(taskDrawer.includes('label="Task input"'));
+  assert.ok(taskDrawer.includes('<ExecutionRunViewer'));
   assert.ok(addTaskDrawer.includes('Input'));
 });
 

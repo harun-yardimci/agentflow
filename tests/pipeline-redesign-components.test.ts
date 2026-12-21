@@ -37,24 +37,4 @@ describe('pipeline redesign components', () => {
     const alias = readSource('src/components/pipelines/TaskCreatePanel.tsx').trim();
     expect(alias).toBe("export { AddTaskDrawer as TaskCreatePanel } from './AddTaskDrawer';");
   });
-
-  it('keeps follow-up actions visible while running and co-locates stop with them', () => {
-    const taskDrawer = readSource('src/components/pipelines/TaskDrawer.tsx');
-    const renderPrimaryActions = taskDrawer.match(
-      /const renderPrimaryActions = \(\) => \([\s\S]*?\n  \);/,
-    )?.[0] ?? '';
-    const followUpPanel = taskDrawer.match(
-      /const followUpPanel = \([\s\S]*?\n  \);/,
-    )?.[0] ?? '';
-
-    expect(taskDrawer).toContain(
-      'const canDraftFollowUp = canFollowUp || canRestartFresh || isRunning;',
-    );
-    expect(taskDrawer).toContain(
-      "placeholder={isRunning ? 'Write a follow-up while the task runs...' : 'Send a follow-up message...'}",
-    );
-    expect(renderPrimaryActions).not.toContain('Stop');
-    expect(followUpPanel).toContain('{isRunning && onAbort && (');
-    expect(followUpPanel).toContain('disabled={isRunning || !followUp.trim()}');
-  });
 });

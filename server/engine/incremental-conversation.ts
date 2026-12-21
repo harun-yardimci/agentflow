@@ -551,7 +551,8 @@ function parseStructuredLine(
     }
 
     if (obj.role === 'assistant' && typeof obj.content === 'string') {
-      appendAssistantText(state, obj.content as string);
+      if (obj.delta !== true) breakAssistantSegment(state);
+      appendAssistantText(state, obj.content);
       return;
     }
   }
@@ -597,6 +598,7 @@ function parseStructuredLine(
     }
     const itemType = item.type as string | undefined;
     if (itemType === 'agent_message' && type === 'item.completed' && typeof item.text === 'string') {
+      breakAssistantSegment(state);
       appendAssistantText(state, item.text);
       return;
     }

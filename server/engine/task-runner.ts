@@ -1,3 +1,4 @@
+import { committedChanges } from './run-changes.js';
 import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
 import { getDb } from '../db/connection.js';
@@ -1036,81 +1037,7 @@ function completeExecutionRun(runId: string, result: ExecutorResult, status: 'co
 
 /** Extract human-readable text from stream-json stdout for live display */
 export function extractLiveStreamText(raw: string): string {
-  return extractStreamText(raw);
-}
-
-function extractStreamText(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-
-  // Quick check: if no JSON stream markers, it's plain text — return as-is
-  if (!trimmed.includes('"type":')) {
-    return trimmed;
-  }
-
-  const lines = trimmed.split('\n');
-  const deltas: string[] = [];
-  const assistantTexts: string[] = [];
-  const codexTexts: string[] = [];
-  const geminiTexts: string[] = [];
-  let resultText: string | undefined;
-  let foundJsonLine = false;
-
-  for (const line of lines) {
-    if (!line.includes('"type":')) continue;
-    try {
-      const obj = JSON.parse(line);
-      foundJsonLine = true;
-
-      // Claude: stream_event text deltas
-      if (obj.type === 'stream_event') {
-        const delta = obj.event?.delta;
-        if (delta?.type === 'text_delta' && delta.text) {
-          deltas.push(delta.text);
-        }
-      }
-
-      // Claude: assistant message text blocks (full messages, not deltas)
-      if (obj.type === 'assistant' && obj.message?.content) {
-        for (const block of obj.message.content as Array<Record<string, unknown>>) {
-          if (block.type === 'text' && typeof block.text === 'string' && (block.text as string).trim()) {
-            assistantTexts.push(block.text as string);
-          }
-        }
-      }
-
-      // Codex: item.completed with agent_message
-      if ((obj.type === 'item.completed' || obj.type === 'item.started') && obj.item?.type === 'agent_message') {
-        if (typeof obj.item.text === 'string' && (obj.item.text as string).trim()) {
-          codexTexts.push(obj.item.text as string);
-        }
-      }
-
-      // Gemini: assistant messages
-      if (obj.type === 'message' && obj.role === 'assistant' && typeof obj.content === 'string') {
-        geminiTexts.push(obj.content as string);
-      }
-
-      // Final result line (Claude / Gemini)
-      if (obj.type === 'result' && typeof obj.result === 'string' && (obj.result as string).trim()) {
-        resultText = obj.result as string;
-      }
-    } catch {
-      continue;
-    }
-  }
-
-  // Priority: result > assistant messages > deltas > codex > gemini > plain text fallback
-  if (resultText) return resultText;
-  if (assistantTexts.length > 0) return assistantTexts.join('\n\n');
-  if (deltas.length > 0) return deltas.join('');
-  if (codexTexts.length > 0) return codexTexts.join('\n\n');
-  if (geminiTexts.length > 0) return geminiTexts.join('\n\n');
-
-  // No structured data extracted — if no JSON was parsed, return raw text
-  if (!foundJsonLine) return trimmed;
-
-  return '';
+  return parseCliOutput(raw, true).content;
 }
 
 /** Flush stdout + stderr buffers and elapsed time to execution_run (called periodically during execution) */
@@ -1838,6 +1765,8 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
       stdio: 'pipe',
     }).toString().trim() || null;
   } catch { /* non-git workingDir */ }
+
+  const attemptBase = preRunHeadSha;
 
   // 3. Run pre-task hook
   const preHook = await runPreTaskHook(
@@ -2617,7 +2546,7 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
         agentId: task.agent_id,
         provider,
         modelUsed: task.model,
-        meta: { attempt, attemptNumber, status: 'completed' },
+        meta: { attempt, attemptNumber, status: 'completed', changes: committedChanges(workingDir, attemptBase) },
       });
 
       setMemory(

@@ -284,8 +284,6 @@ export function ToolUseBlockView({
   const isError = result?.type === 'tool_result' && result.isError;
   const resultText = result?.type === 'tool_result' ? result.content : undefined;
 
-  // Build display label
-  const label = summary ?? toolName;
 
   return (
     <div className="group overflow-hidden rounded-xl border border-white/[0.08] bg-[#08090e]">
@@ -296,11 +294,11 @@ export function ToolUseBlockView({
         type="button"
       >
         <ToolIconSvg icon={icon} />
-        <span className="font-mono text-[10.5px] font-semibold text-amber-300">
+        <span className="max-w-[50%] shrink-0 truncate font-mono text-xs font-semibold text-amber-300">
           {toolName}
         </span>
         {summary && (
-          <span className="truncate font-mono text-[10px] text-zinc-400">
+          <span className="truncate font-mono text-xs text-zinc-400">
             {summary}
           </span>
         )}

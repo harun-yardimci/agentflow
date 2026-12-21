@@ -96,7 +96,7 @@ interface PipelineContextValue {
   pausePipeline: (pipelineId: string) => Promise<void>;
   abortTask: (taskId: string) => Promise<void>;
   startTask: (taskId: string) => Promise<void>;
-  retryTask: (taskId: string, followUpPrompt?: string) => Promise<void>;
+  retryTask: (taskId: string, followUpPrompt?: string) => Promise<boolean>;
   deleteTask: (taskId: string) => Promise<void>;
   archiveTask: (taskId: string) => Promise<void>;
   unarchiveTask: (taskId: string) => Promise<void>;
@@ -228,12 +228,14 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
 
   const retryTaskFn = useCallback(async (taskId: string, followUpPrompt?: string) => {
     try {
-      await api.retryTask(taskId, followUpPrompt);
+      const result = await api.retryTask(taskId, followUpPrompt);
+      if (!result.retried) return false;
     } catch (err) {
       showActionError(err instanceof Error ? err.message : 'Failed to retry task');
-      return;
+      return false;
     }
     await refresh();
+    return true;
   }, [refresh, showActionError]);
 
   const deleteTaskFn = useCallback(async (taskId: string) => {

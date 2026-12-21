@@ -454,9 +454,15 @@ export function parseClaudeStream(raw: string): ParsedStream {
 
     // Gemini: top-level "message" with role
     if (type === 'message') {
-      if (obj.role === 'assistant' && typeof obj.content === 'string' && (obj.content as string).trim()) {
-        blocks.push({ type: 'text', content: obj.content as string });
-        result = obj.content as string; // last assistant message is the result
+      if (obj.role === 'assistant' && typeof obj.content === 'string') {
+        const previous = blocks[blocks.length - 1];
+        if (obj.delta === true && previous?.type === 'text') {
+          previous.content += obj.content;
+          result = previous.content;
+        } else {
+          blocks.push({ type: 'text', content: obj.content });
+          result = obj.content;
+        }
       }
       // Skip user messages
       continue;
