@@ -23,6 +23,7 @@ Open [http://localhost:3100](http://localhost:3100). No external broker or cloud
 - **Wave-End Dynamic Re-Planner:** After each stage completes, inspects actual git diffs, `.agentflow/REPO_MAP.md`, and Blackboard entries to refine, add, or cancel remaining queued tasks before the next wave starts.
 - **Conflict-Aware Scheduler & Strict Scope Guard:** Automatically serializes sibling tasks with overlapping `ownedPaths`, audits post-run git diffs against pre-run `HEAD`, and triggers scope self-healing in `strict` mode.
 - **Mid-Run Interrupt & Steer + Live Worktree Diff:** Inspect uncommitted git diffs while an agent is running and interrupt/redirect it cleanly on the same worktree/session without losing valid progress.
+- **Worktree retention** keeps task branches and checks local worktrees on startup and daily. For completed tasks in completed pipelines the review window is 24 hours from the last recorded run completion. Archived tasks retain the five-day window from archival. Automatic removal requires the expected checkout and a task branch merged into the configured local base branch. Locked, detached and locally modified checkouts are preserved, including ignored files except the project's shared dependency symlink. Cherry-picked changes alone do not establish a merge.
 
 ### Code Intelligence, QA & Security
 - **TypeScript AST Repo-Map & Bidirectional Import Graph:** Extracts exact exported signatures, API routes, `imports`, and reverse callers (`importedBy`) into `.agentflow/REPO_MAP.md`, injecting 1-hop caller awareness into task prompts.

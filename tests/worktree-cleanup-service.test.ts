@@ -213,4 +213,69 @@ describe('worktree cleanup service', () => {
     expect(task.worktree_path).toBeNull();
     expect(task.worktree_status).toBe('cleaned_missing_path');
   });
+
+  function completedCheckout(days = 2) {
+    const tree = createWorktree('t1', repoDir);
+    seedTask('t1', tree.path);
+    db.exec("UPDATE tasks SET archived_at = NULL; UPDATE pipelines SET status = 'completed'");
+    db.prepare(`INSERT INTO execution_runs (id, task_id, status, started_at, completed_at)
+      VALUES ('r1', 't1', 'completed', ?, ?)`).run(archivedDaysAgo(3), archivedDaysAgo(days));
+    return tree.path;
+  }
+
+  it('reclaims completed, merged checkouts without archiving or losing their refs', async () => {
+    const path = completedCheckout();
+    db.exec("UPDATE tasks SET worktree_status = 'merged'");
+    expect((await runWorktreeCleanup()).cleaned).toBe(1);
+    expect(existsSync(path)).toBe(false);
+    expect(branchExists('task/t1')).toBe(true);
+    expect(db.prepare('SELECT worktree_path, worktree_status, archived_at FROM tasks').get())
+      .toEqual({ worktree_path: null, worktree_status: 'merged', archived_at: null });
+    expect((await runWorktreeCleanup()).cleaned).toBe(0);
+  });
+
+  it('keeps recent completions, retries and active pipelines', async () => {
+    const path = completedCheckout(0);
+    expect((await runWorktreeCleanup()).tooRecent).toBe(1);
+    db.prepare("UPDATE execution_runs SET completed_at = ?").run(archivedDaysAgo(3));
+    db.exec("UPDATE pipelines SET status = 'running'");
+    expect((await runWorktreeCleanup()).cleaned).toBe(0);
+    db.exec("UPDATE pipelines SET status = 'completed'; UPDATE execution_runs SET status = 'running'");
+    expect((await runWorktreeCleanup()).cleaned).toBe(0);
+    db.exec("UPDATE execution_runs SET status = 'completed'");
+    const pass = runWorktreeCleanup();
+    db.exec("UPDATE tasks SET status = 'queued'");
+    expect((await pass).cleaned).toBe(0);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it('preserves ignored content, locked checkouts and detached HEADs', async () => {
+    const path = completedCheckout();
+    writeFileSync(join(repoDir, '.git', 'info', 'exclude'), 'personal.local\n');
+    writeFileSync(join(path, 'personal.local'), 'keep');
+    expect((await runWorktreeCleanup()).blockedDirty).toBe(1);
+    rmSync(join(path, 'personal.local'));
+    execSync('git worktree lock .', { cwd: path, stdio: 'pipe' });
+    expect((await runWorktreeCleanup()).blocked).toBe(1);
+    execSync('git worktree unlock . && git checkout --detach', { cwd: path, stdio: 'pipe' });
+    expect((await runWorktreeCleanup()).cleaned).toBe(0);
+    expect(existsSync(path)).toBe(true);
+    expect(db.prepare('SELECT worktree_path FROM tasks').get()).toEqual({ worktree_path: path });
+  });
+
+  it('skips unmerged work, even for a completed pipeline', async () => {
+    const path = completedCheckout();
+    execSync('git commit --allow-empty -m pending', { cwd: path, stdio: 'pipe' });
+    expect((await runWorktreeCleanup()).notMerged).toBe(1);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it('leaves checkouts shared with spawned tasks intact', async () => {
+    const path = completedCheckout();
+    db.prepare(`INSERT INTO tasks
+      (id, pipeline_id, name, agent_id, model, approval, status, stage, input, sort_order, worktree_path)
+      VALUES ('child', 'p1', 'Follow-up', 'a1', 'claude:sonnet', 'auto', 'queued', 0, '', 1, ?)`).run(path);
+    expect((await runWorktreeCleanup()).cleaned).toBe(0);
+    expect(existsSync(path)).toBe(true);
+  });
 });

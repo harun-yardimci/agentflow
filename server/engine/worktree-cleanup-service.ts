@@ -1,28 +1,27 @@
 import { execFileSync } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, lstatSync, realpathSync } from 'fs';
+import { join, resolve } from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getDb } from '../db/connection.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
-import { getGitRoot, hasChanges, removeWorktree } from './worktree-manager.js';
+import { getGitRoot } from './worktree-manager.js';
 
 /** Run a command with argv array (no shell) to avoid injection via refs/args. */
 function run(command: string, args: string[], cwd?: string): string {
   return execFileSync(command, args, { cwd, stdio: 'pipe' }).toString();
 }
 
-const DEFAULT_RETENTION_DAYS = 5;
+const ARCHIVE_RETENTION_DAYS = 5;
+const COMPLETED_RETENTION_DAYS = 1;
 const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const STARTUP_DELAY_MS = 1_500;
-const CLEANUP_YIELD_EVERY = 10;
-const ONE_TIME_NOT_MERGED_CLEANUP_KEY =
-  'worktree_cleanup_not_merged_once_v1_completed';
-
 interface CleanupCandidateRow {
   id: string;
   pipeline_id: string;
   name: string;
   status: string;
   archived_at: string | null;
+  finished_at: string | null;
   worktree_path: string | null;
   working_dir: string | null;
   pipeline_working_dir: string | null;
@@ -35,6 +34,7 @@ export interface WorktreeCleanupResult {
   cleaned: number;
   dockerImagesCleaned: number;
   eligible: number;
+  blocked: number;
   missingPathCleaned: number;
   notMerged: number;
   scanned: number;
@@ -46,12 +46,6 @@ interface WorktreeRemovalTarget {
   id: string;
   projectDir: string;
   worktreePath: string | null;
-}
-
-interface OneTimeNotMergedCleanupResult {
-  cleaned: number;
-  dockerImagesCleaned: number;
-  scanned: number;
 }
 
 function getMainBranch(cwd: string): string {
@@ -75,24 +69,38 @@ function getPipelineBaseBranch(row: CleanupCandidateRow, gitRoot: string): strin
   return getMainBranch(gitRoot);
 }
 
-function isPastRetention(archivedAt: string | null, nowMs: number): boolean {
-  if (!archivedAt) return false;
-  const archivedMs = Date.parse(archivedAt);
-  if (Number.isNaN(archivedMs)) return false;
-
-  return nowMs - archivedMs >= DEFAULT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+function isPastRetention(row: CleanupCandidateRow, nowMs: number): boolean {
+  const timestamp = row.archived_at ?? row.finished_at;
+  if (!timestamp) return false;
+  const days = row.archived_at === null ? COMPLETED_RETENTION_DAYS : ARCHIVE_RETENTION_DAYS;
+  return nowMs - Date.parse(timestamp) >= days * 86_400_000;
 }
 
-function isBranchMerged(gitRoot: string, mainBranch: string, taskBranch: string): boolean {
+// Restrict scheduled deletion to the original checkout and exact local refs.
+// Missing refs, a detached HEAD or an unreadable status all fail closed.
+function isMergedCheckout(row: CleanupCandidateRow, root: string, path: string): boolean {
+  const branch = `refs/heads/task/${row.id}`;
+  const base = `refs/heads/${getPipelineBaseBranch(row, root)}`;
+  if (branch === base || realpathSync(path) !== join(realpathSync(root), '.agentflow', 'worktrees', `task-${row.id}`)) return false;
+  if (run('git', ['symbolic-ref', 'HEAD'], path).trim() !== branch) return false;
   try {
-    const merged = run('git', ['branch', '--merged', mainBranch], gitRoot);
-
-    return merged
-      .split('\n')
-      .some((branch) => branch.replace(/^[*+]\s*/, '').trim() === taskBranch);
-  } catch {
-    return false;
+    run('git', ['merge-base', '--is-ancestor', branch, base], root);
+    return true;
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return false;
+    throw error;
   }
+}
+
+function hasLocalFiles(root: string, path: string): boolean {
+  const entries = run('git', ['status', '--porcelain=v1', '-z', '--ignored', '--untracked-files=normal'], path);
+  return entries.split('\0').some((entry) => {
+    if (!entry) return false;
+    // createWorktree links the project's dependencies. Allow only that precise symlink.
+    if (entry !== '!! node_modules' && entry !== '?? node_modules') return true;
+    const link = join(path, 'node_modules');
+    return !lstatSync(link).isSymbolicLink() || realpathSync(link) !== realpathSync(join(root, 'node_modules'));
+  });
 }
 
 function logPipelineEvent(
@@ -167,98 +175,16 @@ export function cleanupTaskWorktreeNow(target: WorktreeRemovalTarget): number {
   return cleanupTaskDockerImagesNow(target.id);
 }
 
-async function runOneTimeNotMergedCleanup(): Promise<OneTimeNotMergedCleanupResult> {
-  const db = getDb();
-  const alreadyCompleted = db.prepare(
-    'SELECT value FROM settings WHERE key = ?',
-  ).get(ONE_TIME_NOT_MERGED_CLEANUP_KEY) as { value: string } | undefined;
-  if (alreadyCompleted?.value === 'true') {
-    return { cleaned: 0, dockerImagesCleaned: 0, scanned: 0 };
-  }
-
-  const candidates = db.prepare(`
-    SELECT
-      t.id,
-      t.pipeline_id,
-      t.name,
-      t.archived_at,
-      t.worktree_path,
-      t.working_dir,
-      p.working_dir AS pipeline_working_dir
-    FROM tasks t
-    JOIN pipelines p ON p.id = t.pipeline_id
-    WHERE t.archived_at IS NOT NULL
-      AND t.worktree_path IS NOT NULL
-      AND t.status != 'running'
-  `).all() as Array<{
-    id: string;
-    pipeline_id: string;
-    name: string;
-    archived_at: string | null;
-    worktree_path: string | null;
-    working_dir: string | null;
-    pipeline_working_dir: string | null;
-  }>;
-
-  let cleaned = 0;
-  let dockerImagesCleaned = 0;
-  let scanned = 0;
-  const nowMs = Date.now();
-  const markCleaned = db.prepare(
-    'UPDATE tasks SET worktree_path = NULL, worktree_status = ? WHERE id = ?',
-  );
-
-  for (let index = 0; index < candidates.length; index += 1) {
-    if (index > 0 && index % CLEANUP_YIELD_EVERY === 0) {
-      await delay(0);
-    }
-
-    const row = candidates[index]!;
-    if (!isPastRetention(row.archived_at, nowMs)) {
-      continue;
-    }
-
-    const worktreePath = row.worktree_path?.trim();
-    if (!worktreePath || !existsSync(worktreePath)) {
-      continue;
-    }
-
-    scanned += 1;
-    const projectDir =
-      row.working_dir?.trim()
-      || row.pipeline_working_dir?.trim()
-      || process.cwd();
-
-    dockerImagesCleaned += cleanupTaskWorktreeNow({
-      id: row.id,
-      projectDir,
-      worktreePath,
-    });
-    markCleaned.run('cleaned', row.id);
-    logPipelineEvent(
-      row.pipeline_id,
-      'info',
-      `'${row.name}' worktree cleaned by one-time archived cleanup for unmerged tasks`,
-    );
-    cleaned += 1;
-  }
-
-  db.prepare(
-    'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
-  ).run(ONE_TIME_NOT_MERGED_CLEANUP_KEY, 'true');
-
-  return { cleaned, dockerImagesCleaned, scanned };
-}
-
 export async function runWorktreeCleanup(): Promise<WorktreeCleanupResult> {
   const db = getDb();
-  const candidates = db.prepare(`
+  const query = `
     SELECT
       t.id,
       t.pipeline_id,
       t.name,
       t.status,
       t.archived_at,
+      (SELECT MAX(r.completed_at) FROM execution_runs r WHERE r.task_id = t.id) AS finished_at,
       t.worktree_path,
       t.working_dir,
       p.working_dir AS pipeline_working_dir,
@@ -266,95 +192,99 @@ export async function runWorktreeCleanup(): Promise<WorktreeCleanupResult> {
       t.worktree_status
     FROM tasks t
     JOIN pipelines p ON p.id = t.pipeline_id
-    WHERE t.archived_at IS NOT NULL
-      AND t.worktree_path IS NOT NULL
+    WHERE t.worktree_path IS NOT NULL
       AND t.status != 'running'
-  `).all() as CleanupCandidateRow[];
+      AND NOT EXISTS (
+        SELECT 1 FROM tasks other WHERE other.id != t.id AND other.worktree_path = t.worktree_path
+      )
+      AND (t.archived_at IS NOT NULL OR (t.status = 'completed' AND p.status = 'completed'))
+      AND NOT EXISTS (SELECT 1 FROM execution_runs r WHERE r.task_id = t.id AND r.status = 'running')
+  `;
+  const candidates = db.prepare(query).all() as CleanupCandidateRow[];
+  const refresh = db.prepare(`${query} AND t.id = ?`);
 
   const nowMs = Date.now();
   let cleaned = 0;
   let blockedDirty = 0;
+  let blocked = 0;
   let dockerImagesCleaned = 0;
   let eligible = 0;
   let missingPathCleaned = 0;
   let notMerged = 0;
   let tooRecent = 0;
 
-  const markCleaned = db.prepare(
-    'UPDATE tasks SET worktree_path = NULL, worktree_status = ? WHERE id = ?',
-  );
-  const markMissingPathCleaned = db.prepare(
-    'UPDATE tasks SET worktree_path = NULL, worktree_status = ? WHERE id = ?',
-  );
+  const markCleaned = db.prepare(`
+    UPDATE tasks SET worktree_path = NULL,
+      worktree_status = CASE WHEN worktree_status IN ('merged', 'merged_with_parent')
+                             THEN worktree_status ELSE ? END WHERE id = ?
+  `);
   const markBlockedDirty = db.prepare(
     'UPDATE tasks SET worktree_status = ? WHERE id = ?',
   );
 
-  for (let index = 0; index < candidates.length; index += 1) {
-    if (index > 0 && index % CLEANUP_YIELD_EVERY === 0) {
-      await delay(0);
-    }
-
-    const row = candidates[index]!;
-
-    if (!isPastRetention(row.archived_at, nowMs)) {
+  for (const candidate of candidates) {
+    if (!isPastRetention(candidate, nowMs)) {
       tooRecent += 1;
       continue;
     }
 
-    const worktreePath = row.worktree_path;
-    if (!worktreePath || !existsSync(worktreePath)) {
-      dockerImagesCleaned += cleanupTaskDockerImagesNow(row.id);
-      markMissingPathCleaned.run('cleaned_missing_path', row.id);
-      logPipelineEvent(
-        row.pipeline_id,
-        'info',
-        `'${row.name}' workspace metadata cleaned — worktree path was missing on disk`,
-      );
-      missingPathCleaned += 1;
+    // Allow retries and follow-ups between checkouts, then recheck eligibility.
+    await delay(0);
+    const row = refresh.get(candidate.id) as CleanupCandidateRow | undefined;
+    if (!row || !isPastRetention(row, nowMs) || row.worktree_path !== candidate.worktree_path) {
+      tooRecent += 1;
+      continue;
+    }
+    const path = row.worktree_path?.trim();
+    const project = row.working_dir?.trim() || row.pipeline_working_dir?.trim();
+    if (!project || !path || !/^[A-Za-z0-9_-]+$/.test(row.id)) {
+      blocked += 1;
       continue;
     }
 
-    const projectDir =
-      row.working_dir?.trim()
-      || row.pipeline_working_dir?.trim()
-      || process.cwd();
-    const gitRoot = getGitRoot(projectDir);
-    const mainBranch = getPipelineBaseBranch(row, gitRoot);
-    const taskBranch = `task/${row.id}`;
-
-    if (!isBranchMerged(gitRoot, mainBranch, taskBranch)) {
-      notMerged += 1;
-      continue;
-    }
-
-    eligible += 1;
-
-    if (hasChanges(worktreePath)) {
-      if (row.worktree_status !== 'cleanup_blocked_dirty') {
-        markBlockedDirty.run('cleanup_blocked_dirty', row.id);
-        logPipelineEvent(
-          row.pipeline_id,
-          'warning',
-          `'${row.name}' cleanup blocked — worktree has uncommitted changes`,
-        );
+    try {
+      const root = getGitRoot(project);
+      const expected = (dir: string) => join(dir, '.agentflow', 'worktrees', `task-${row.id}`);
+      if (![expected(root), expected(resolve(project))].includes(resolve(path)) || !existsSync(join(root, '.git'))) {
+        blocked += 1;
+        continue;
       }
-      blockedDirty += 1;
-      continue;
+      if (!existsSync(path)) {
+        markCleaned.run('cleaned_missing_path', row.id);
+        missingPathCleaned += 1;
+        continue;
+      }
+      if (!isMergedCheckout(row, root, path)) {
+        notMerged += 1;
+        continue;
+      }
+      eligible += 1;
+      if (hasLocalFiles(root, path)) {
+        if (row.worktree_status !== 'cleanup_blocked_dirty') {
+          if (row.worktree_status !== 'merged' && row.worktree_status !== 'merged_with_parent') {
+            markBlockedDirty.run('cleanup_blocked_dirty', row.id);
+          }
+          logPipelineEvent(row.pipeline_id, 'warning', `'${row.name}' cleanup blocked by local files`);
+        }
+        blockedDirty += 1;
+        continue;
+      }
+      // Git checks locks and local modifications again. No force or global prune.
+      run('git', ['worktree', 'remove', '--', path], root);
+      if (existsSync(path)) throw new Error('Checkout still present');
+      markCleaned.run('cleaned', row.id);
+      if (row.archived_at) dockerImagesCleaned += cleanupTaskDockerImagesNow(row.id);
+      logPipelineEvent(row.pipeline_id, 'info', `'${row.name}' worktree cleaned after ${row.archived_at ? 'archive' : 'completion'} retention`);
+      cleaned += 1;
+    } catch {
+      // Keep metadata intact on Git errors, including a locked checkout.
+      blocked += 1;
+      console.warn(`[WorktreeCleanup] could not safely clean task ${row.id}`);
     }
-
-    removeWorktree(row.id, projectDir);
-    dockerImagesCleaned += cleanupTaskDockerImagesNow(row.id);
-    markCleaned.run('cleaned', row.id);
-    logPipelineEvent(
-      row.pipeline_id,
-      'info',
-      `'${row.name}' worktree cleaned after archive retention`,
-    );
-    cleaned += 1;
   }
 
   return {
+    blocked,
     blockedDirty,
     cleaned,
     dockerImagesCleaned,
@@ -362,7 +292,7 @@ export async function runWorktreeCleanup(): Promise<WorktreeCleanupResult> {
     missingPathCleaned,
     notMerged,
     scanned: candidates.length,
-    skipped: tooRecent + notMerged,
+    skipped: tooRecent + notMerged + blocked,
     tooRecent,
   };
 }
@@ -384,19 +314,8 @@ async function runCleanupPass(reason: 'startup' | 'scheduled'): Promise<void> {
     const result = await runWorktreeCleanup();
     const durationMs = Date.now() - startedAt;
     console.log(
-      `[WorktreeCleanup:${reason}] completed in ${durationMs}ms scanned=${result.scanned} eligible=${result.eligible} cleaned=${result.cleaned} docker_images_cleaned=${result.dockerImagesCleaned} blocked_dirty=${result.blockedDirty} cleaned_missing_path=${result.missingPathCleaned} too_recent=${result.tooRecent} not_merged=${result.notMerged} skipped=${result.skipped}`,
+      `[WorktreeCleanup:${reason}] completed in ${durationMs}ms scanned=${result.scanned} eligible=${result.eligible} cleaned=${result.cleaned} docker_images_cleaned=${result.dockerImagesCleaned} blocked=${result.blocked} blocked_dirty=${result.blockedDirty} cleaned_missing_path=${result.missingPathCleaned} too_recent=${result.tooRecent} not_merged=${result.notMerged} skipped=${result.skipped}`,
     );
-
-    if (reason === 'startup') {
-      const oneTimeStartedAt = Date.now();
-      console.log(
-        '[WorktreeCleanup:startup] starting one-time archived cleanup for unmerged tasks',
-      );
-      const oneTime = await runOneTimeNotMergedCleanup();
-      console.log(
-        `[WorktreeCleanup:startup] one-time unmerged cleanup completed in ${Date.now() - oneTimeStartedAt}ms scanned=${oneTime.scanned} cleaned=${oneTime.cleaned} docker_images_cleaned=${oneTime.dockerImagesCleaned}`,
-      );
-    }
   } catch (err) {
     console.error(
       `[WorktreeCleanup:${reason}] failed: ${(err as Error).message}`,
