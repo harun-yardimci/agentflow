@@ -5,6 +5,46 @@ All notable changes to AgentFlow are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and AgentFlow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] — 2026-12-23
+
+### Upgrade notes
+
+- This release includes all changes since 1.4.0. AgentFlow applies SQLite
+  migrations on startup. Back up your data directory before upgrading.
+- Review older task worktrees before the first launch. AgentFlow checks them
+  on startup and daily. A completed task in a completed pipeline becomes
+  eligible for cleanup 24 hours after its last recorded run ended. Archived
+  tasks keep a five-day window from archival. Cleanup keeps task branches
+  and requires a merge into the local base branch. It skips shared, locked,
+  detached and modified checkouts, including those with ignored files other
+  than the shared dependency symlink.
+
+### Added
+
+- **Pipeline recovery.** A SQLite queue tracks worker leases and heartbeats.
+  Interrupted tasks can resume after a restart. Docker outages pause work
+  without spending task retries, even when AgentFlow restarts before Docker.
+- **Planning and verification.** Pipelines can route work across providers,
+  serialize tasks with overlapping files, revise upcoming stages and run
+  verification gates before completion. Repository maps show exported
+  symbols, routes and import relationships.
+- **Live task controls.** The redesigned dashboard brings together agent
+  chat, live worktree diffs and steering controls. You can redirect a running
+  task and review the final answer for each run separately.
+- **Sandbox and remote access.** Docker can isolate agents and verification
+  commands. Local Codex and macOS Claude Code login sharing are opt-in.
+  Remote deployments can use token authentication and an origin allowlist.
+- **Delivery and evaluation.** Run browser checks in task worktrees, collect
+  GitHub review and CI feedback, and compare agent runs with repeatable
+  benchmarks. New MCP tools expose planning and repository information.
+
+### Fixed
+
+- Switching providers preserves task conversation history.
+- Pipelines continue across stage transitions and wait for final verification
+  before reporting success.
+- Startup cleanup no longer force-removes archived, unmerged worktrees.
+
 ## [1.4.0] — 2026-09-22
 
 ### Added
