@@ -21,6 +21,7 @@ import {
 } from '../services/spec-planner-service.js';
 import { startPipeline } from '../engine/pipeline-runner.js';
 import { deliverPullRequestWithVideo } from '../engine/delivery-video.js';
+import { FOLLOW_UPS, getDeliveryWatch, setDeliveryFollowUp, trackDelivery } from '../engine/delivery-watcher.js';
 import { createDeliveryPullRequest, runStageMergeTrain } from '../engine/merge-train.js';
 import {
   handleDirectorDirective,
@@ -170,7 +171,10 @@ const DeliverPrSchema = z.object({
   body: z.string().max(50_000).optional(),
   draft: z.boolean().optional(),
   includeVideo: z.boolean().default(false),
+  followUp: z.enum(FOLLOW_UPS).optional(),
 }).optional().default({ includeVideo: false });
+
+const DeliveryFollowUpSchema = z.object({ followUp: z.enum(FOLLOW_UPS) });
 
 const DirectiveSchema = z.object({
   directive: z.string().trim().min(1).max(10_000),
@@ -292,11 +296,21 @@ router.post('/factory/:pid/merge-train', validate(MergeTrainSchema), (req, res) 
 router.post('/factory/:pid/deliver', validate(DeliverPrSchema), async (req, res, next) => {
   try {
     const pid = getParam(req.params.pid);
-    const { includeVideo, ...options } = req.body as z.infer<typeof DeliverPrSchema>;
-    res.json(includeVideo ? await deliverPullRequestWithVideo(pid, options) : createDeliveryPullRequest(pid, options));
+    const { includeVideo, followUp, ...options } = req.body as z.infer<typeof DeliverPrSchema>;
+    const pr = includeVideo ? await deliverPullRequestWithVideo(pid, options) : createDeliveryPullRequest(pid, options);
+    res.json({ ...pr, delivery: trackDelivery(pid, pr.prUrl, followUp) });
   } catch (err) {
     next(err);
   }
+});
+
+router.get('/factory/:pid/delivery', (req, res) => {
+  res.json(getDeliveryWatch(getParam(req.params.pid)));
+});
+
+router.put('/factory/:pid/delivery', validate(DeliveryFollowUpSchema), (req, res) => {
+  const { followUp } = req.body as z.infer<typeof DeliveryFollowUpSchema>;
+  res.json(setDeliveryFollowUp(getParam(req.params.pid), followUp));
 });
 
 // ─── Director Live Directives & Shared Blackboard ───

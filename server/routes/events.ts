@@ -104,7 +104,7 @@ router.get('/events/stream', (req, res) => {
 
 export interface AttentionItem {
   id: string;
-  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget';
+  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget' | 'delivery';
   severity: 'high' | 'medium' | 'info';
   pipelineId: string;
   pipelineName: string;
@@ -281,6 +281,28 @@ router.get('/attention', (_req, res) => {
         meta: { spentUsd: bp.spent_usd, capUsd: bp.cap_usd, percent },
       });
     }
+  }
+
+  // 6. Delivery PRs that cannot continue on their own
+  const deliveries = db.prepare(`
+    SELECT d.pipeline_id, d.pr_url, d.pr_number, d.detail, d.updated_at, p.name
+    FROM delivery_watches d JOIN pipelines p ON p.id = d.pipeline_id
+    WHERE d.state = 'attention' AND d.follow_up != 'none'
+  `).all() as Array<{ pipeline_id: string; pr_url: string; pr_number: number; detail: string; updated_at: string; name: string }>;
+  for (const d of deliveries) {
+    items.push({
+      id: `delivery:${d.pipeline_id}`,
+      kind: 'delivery',
+      severity: 'medium',
+      pipelineId: d.pipeline_id,
+      pipelineName: d.name,
+      taskId: null,
+      taskName: null,
+      title: `PR #${d.pr_number} needs you`,
+      detail: d.detail,
+      createdAt: d.updated_at,
+      meta: { prUrl: d.pr_url },
+    });
   }
 
   res.json({ count: items.length, items });

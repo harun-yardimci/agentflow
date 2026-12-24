@@ -20,6 +20,8 @@ import type {
   GateArtifact,
   GateRunRecord,
   GateType,
+  DeliveryFollowUp,
+  DeliveryWatch,
   GitHubDeliveryStatus,
   GuardrailPolicy,
   LiveBenchmarkScenario,
@@ -940,16 +942,26 @@ export const runFactoryMergeTrain = (pipelineId: string, stage?: number) =>
     body: JSON.stringify(stage !== undefined ? { stage } : {}),
   });
 
-export const deliverFactoryPr = (pipelineId: string, data?: { title?: string; body?: string; draft?: boolean; includeVideo?: boolean }) =>
+export const deliverFactoryPr = (pipelineId: string, data?: { title?: string; body?: string; draft?: boolean; includeVideo?: boolean; followUp?: DeliveryFollowUp }) =>
   request<{
     ok: true;
     prUrl: string;
     branch: string;
     created: boolean;
     video?: { url: string | null; checksPassed: boolean; error?: string };
+    delivery: DeliveryWatch | null;
   }>(`/factory/${pipelineId}/deliver`, {
     method: 'POST',
     body: JSON.stringify(data ?? {}),
+  });
+
+export const fetchDelivery = (pipelineId: string) =>
+  request<DeliveryWatch | null>(`/factory/${pipelineId}/delivery`);
+
+export const setDeliveryFollowUp = (pipelineId: string, followUp: DeliveryFollowUp) =>
+  request<DeliveryWatch>(`/factory/${pipelineId}/delivery`, {
+    method: 'PUT',
+    body: JSON.stringify({ followUp }),
   });
 
 export const sendDirectorDirective = (pipelineId: string, directive: string, autoStart = true) =>

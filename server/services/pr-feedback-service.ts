@@ -92,8 +92,16 @@ function readAutoStartSetting(): boolean {
   }
 }
 
-function spawnPrFeedbackFixerTask(input: {
-  pipeline: PipelineMatchRow;
+/**
+ * Anyone can review a PR in a public repository, and the text of a review becomes an agent's
+ * instructions. Only people with access to the repository may give those.
+ */
+export function isTrustedReviewer(association: unknown): boolean {
+  return association === 'OWNER' || association === 'MEMBER' || association === 'COLLABORATOR';
+}
+
+export function spawnPrFeedbackFixerTask(input: {
+  pipeline: Pick<PipelineMatchRow, 'id' | 'name' | 'status' | 'autonomy_mode'>;
   prNumber: number;
   kind: 'review' | 'comment' | 'ci_failure';
   title: string;
@@ -176,7 +184,7 @@ function spawnPrFeedbackFixerTask(input: {
     input.targetFilePath ? `Referenced file: \`${input.targetFilePath}\`` : '',
     '',
     '### Feedback / Failure Details',
-    input.details.slice(0, 3500),
+    input.details.slice(0, 8000),
     '',
     '### Resolution Instructions',
     '1. Address every review comment or CI failure reported above with minimal, clean changes.',
@@ -269,6 +277,10 @@ export function handleGitHubPrFeedbackEvent(input: {
     const body = typeof review?.body === 'string' ? review.body.trim() : '';
     const prNumber = typeof pr?.number === 'number' ? pr.number : 0;
 
+    if (!isTrustedReviewer(review?.author_association)) {
+      return { handled: false, pipelineId: null, fixerTaskId: null, kind: 'ignored', summary: 'Ignored a PR review from someone without access to the repository' };
+    }
+
     if (action !== 'submitted' || (state !== 'changes_requested' && !(state === 'commented' && body.length > 0))) {
       return { handled: false, pipelineId: null, fixerTaskId: null, kind: 'ignored', summary: `Ignored PR review (${action}/${state})` };
     }
@@ -308,6 +320,10 @@ export function handleGitHubPrFeedbackEvent(input: {
     const filePath = typeof comment?.path === 'string' ? comment.path.trim() : null;
     const line = typeof comment?.line === 'number' ? comment.line : null;
     const prNumber = typeof pr?.number === 'number' ? pr.number : 0;
+
+    if (!isTrustedReviewer(comment?.author_association)) {
+      return { handled: false, pipelineId: null, fixerTaskId: null, kind: 'ignored', summary: 'Ignored a PR comment from someone without access to the repository' };
+    }
 
     if (action !== 'created' || !body) {
       return { handled: false, pipelineId: null, fixerTaskId: null, kind: 'ignored', summary: `Ignored PR review comment (${action})` };
@@ -364,6 +380,10 @@ export function handleGitHubPrFeedbackEvent(input: {
     const pipeline = findPipelineForBranch(branch);
     if (!pipeline) {
       return { handled: false, pipelineId: null, fixerTaskId: null, kind: 'ignored', summary: `No factory matched CI branch "${branch}"` };
+    }
+    // The delivery watcher starts one fix for all failed checks.
+    if (getDb().prepare("SELECT 1 FROM delivery_watches WHERE pipeline_id = ? AND follow_up != 'none' AND state NOT IN ('merged', 'closed')").get(pipeline.id)) {
+      return { handled: false, pipelineId: pipeline.id, fixerTaskId: null, kind: 'ignored', summary: 'AgentFlow already watches the CI of this PR' };
     }
 
     const checkName = typeof runObj?.name === 'string' ? runObj.name : input.eventType;
@@ -441,7 +461,7 @@ export async function syncPrFeedbackViaGh(
   let parsed: {
     number?: number;
     url?: string;
-    reviews?: Array<{ state?: string; body?: string; author?: { login?: string } }>;
+    reviews?: Array<{ authorAssociation?: string; state?: string; body?: string; author?: { login?: string } }>;
     comments?: Array<{ body?: string; author?: { login?: string } }>;
     statusCheckRollup?: Array<{ name?: string; conclusion?: string; state?: string; detailsUrl?: string }>;
   };
@@ -462,7 +482,7 @@ export async function syncPrFeedbackViaGh(
     .map((c) => `${c.name ?? 'CI Check'} (${c.conclusion || c.state})${c.detailsUrl ? ` — ${c.detailsUrl}` : ''}`);
 
   const actionableReviews = (parsed.reviews ?? [])
-    .filter((r) => (r.state ?? '').toUpperCase() === 'CHANGES_REQUESTED' && (r.body ?? '').trim().length > 0)
+    .filter((r) => isTrustedReviewer(r.authorAssociation) && (r.state ?? '').toUpperCase() === 'CHANGES_REQUESTED' && (r.body ?? '').trim().length > 0)
     .map((r) => `@${r.author?.login ?? 'reviewer'}: ${(r.body ?? '').trim()}`);
 
   if (failingChecks.length === 0 && actionableReviews.length === 0) {

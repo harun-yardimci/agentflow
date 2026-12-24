@@ -267,10 +267,12 @@ function runStageMergeTrainLocked(pipelineId: string, stage?: number): MergeTrai
 export function resolveDeliveryBranch(pipelineId: string) {
   const db = getDb();
   const pipeline = db.prepare(
-    'SELECT id, name, description, working_dir, git_branch, integration_branch FROM pipelines WHERE id = ?',
+    'SELECT id, name, status, autonomy_mode, description, working_dir, git_branch, integration_branch FROM pipelines WHERE id = ?',
   ).get(pipelineId) as {
     id: string;
     name: string;
+    status: string;
+    autonomy_mode: string;
     description: string;
     working_dir: string;
     git_branch: string | null;

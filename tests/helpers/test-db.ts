@@ -9,6 +9,21 @@ let testDb: Database.Database | null = null;
 
 /** SQL schema — mirrors server/db/schema.ts */
 const SCHEMA = `
+  CREATE TABLE delivery_watches (
+    pipeline_id TEXT PRIMARY KEY REFERENCES pipelines(id) ON DELETE CASCADE,
+    pr_url TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    follow_up TEXT NOT NULL DEFAULT 'none',
+    state TEXT NOT NULL DEFAULT 'watching',
+    detail TEXT NOT NULL DEFAULT '',
+    head_sha TEXT,
+    head_seen_at TEXT,
+    handled_sha TEXT,
+    green_sha TEXT,
+    merge_requested_sha TEXT,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS pipelines (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

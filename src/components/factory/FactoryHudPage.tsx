@@ -15,6 +15,8 @@ import type {
   LogEntry,
   Pipeline,
   PipelineContract,
+  DeliveryFollowUp,
+  DeliveryWatch,
   PreviewSession,
   ReplanHistoryEntry,
   RepoMapSummary,
@@ -109,6 +111,8 @@ export function FactoryHudPage({
   const [hudMode, setHudMode] = useState<HudMode>('reactor');
   const [reactorLayout, setReactorLayout] = useState<'reactor' | 'dag'>('reactor');
   const [includePrVideo, setIncludePrVideo] = useState(false);
+  const [prFollowUp, setPrFollowUp] = useState<DeliveryFollowUp>('none');
+  const [delivery, setDelivery] = useState<DeliveryWatch | null>(null);
   const [deliveryTab, setDeliveryTab] = useState<'preview' | 'git'>('preview');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [showAddTask, setShowAddTask] = useState(false);
@@ -264,6 +268,27 @@ export function FactoryHudPage({
     };
   }, [showLogs, pipeline?.id]);
 
+  const pipelineId = pipeline?.id;
+  useEffect(() => {
+    setDelivery(null);
+    setPrFollowUp('none');
+    if (hudMode !== 'delivery' || !pipelineId) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const data = await api.fetchDelivery(pipelineId);
+        if (!cancelled) setDelivery(data);
+      } catch { /* keep the last known state */ }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 10_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hudMode, pipelineId]);
+  const openDelivery = delivery && delivery.state !== 'merged' && delivery.state !== 'closed' ? delivery : null;
+
   // ─── Actions ───
 
   const handleCycleAutonomy = async () => {
@@ -320,7 +345,11 @@ export function FactoryHudPage({
     const targetPid = pipeline.id;
     await withBusy('pr', async () => {
       try {
-        const res = await api.deliverFactoryPr(targetPid, { includeVideo: includePrVideo });
+        const res = await api.deliverFactoryPr(targetPid, {
+          includeVideo: includePrVideo,
+          followUp: openDelivery?.followUp ?? prFollowUp,
+        });
+        if (activePipelineIdRef.current === targetPid) setDelivery(res.delivery);
         const video = !res.video
           ? ''
           : res.video.error
@@ -330,6 +359,22 @@ export function FactoryHudPage({
         setIncludePrVideo(false);
       } catch (err) {
         flashToast(err instanceof Error ? err.message : 'PR delivery failed');
+      }
+    });
+  };
+
+  const handleFollowUpChange = async (followUp: DeliveryFollowUp) => {
+    if (!pipeline || !openDelivery) {
+      setPrFollowUp(followUp);
+      return;
+    }
+    const targetPid = pipeline.id;
+    await withBusy('pr_follow_up', async () => {
+      try {
+        const res = await api.setDeliveryFollowUp(targetPid, followUp);
+        if (activePipelineIdRef.current === targetPid) setDelivery(res);
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Could not change what happens after the PR opens');
       }
     });
   };
@@ -1522,6 +1567,20 @@ export function FactoryHudPage({
                         />
                         Add test video
                       </label>
+                      <label className="flex items-center gap-2 text-xs text-zinc-300">
+                        After opening
+                        <select
+                          className="cursor-pointer rounded-full border border-white/10 bg-[#040508] px-3 py-1.5 text-xs text-white outline-none"
+                          disabled={isBusy('pr') || isBusy('pr_follow_up')}
+                          onChange={(e) => void handleFollowUpChange(e.target.value as DeliveryFollowUp)}
+                          title="AgentFlow checks the PR every minute. Fix tasks use the pipeline's budget. It merges only when every CI check has passed."
+                          value={openDelivery?.followUp ?? prFollowUp}
+                        >
+                          <option value="none">Do nothing</option>
+                          <option value="fix">Fix CI and reviews</option>
+                          <option value="merge">Fix, then merge when CI passes</option>
+                        </select>
+                      </label>
                       <button
                         className="cursor-pointer rounded-full border border-violet-400/40 bg-violet-500/15 px-4 py-1.5 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-50"
                         disabled={isBusy('pr_sync')}
@@ -1532,6 +1591,24 @@ export function FactoryHudPage({
                         {isBusy('pr_sync') ? 'Syncing PR...' : 'Sync PR Review & CI'}
                       </button>
                     </div>
+                    {delivery && (
+                      <div className="flex w-full items-center gap-2 border-t border-white/5 pt-3 text-xs" role="status">
+                        <span
+                          className={cn(
+                            'h-1.5 w-1.5 shrink-0 rounded-full',
+                            delivery.state === 'attention' ? 'bg-amber-400'
+                              : delivery.state === 'merged' ? 'bg-emerald-400'
+                                : delivery.state === 'closed' || delivery.followUp === 'none' ? 'bg-zinc-500' : 'bg-sky-400',
+                          )}
+                        />
+                        <a className="shrink-0 text-sky-300 underline" href={delivery.prUrl} rel="noreferrer" target="_blank">
+                          PR #{delivery.prNumber}
+                        </a>
+                        <span className="text-zinc-300">
+                          {delivery.detail || (delivery.followUp === 'none' ? 'Not watched.' : 'Checking...')}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Live Preview Server Control + Embedded Frame */}

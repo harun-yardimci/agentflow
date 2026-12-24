@@ -130,6 +130,7 @@ claude mcp add agentflow --env AGENTFLOW_PORT=3100 -- npx @argustech/agentflow m
 | `trigger_dynamic_replan` | Run Wave-End Dynamic Re-Planner against downstream queued tasks |
 | `get_eval_scorecard` | Inspect empirical `pass@1` stats or run the core Eval Harness |
 | `sync_pr_feedback` / `provision_github_repo` | Sync PR review/CI failures or provision a GitHub repo + CI workflow |
+| `deliver_pull_request` / `get_delivery` / `set_delivery_follow_up` | Open the delivery PR, then let AgentFlow fix its CI and merge it |
 | `send_director_directive` / `list_blackboard` / `upsert_blackboard` | Steer factories and share cross-agent blackboard memory |
 | `list_playbooks` / `record_playbook` / `list_task_checkpoints` / `fork_task_checkpoint` | Episodic playbooks and git checkpoint time-travel |
 

@@ -1241,6 +1241,24 @@ export function createTables(db: Database.Database): void {
   addColumnSafe('ALTER TABLE gate_runs ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0');
   addColumnSafe('ALTER TABLE task_cycles ADD COLUMN base_sha TEXT');
 
+  // Delivery PRs, and what AgentFlow does with them after they open
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS delivery_watches (
+      pipeline_id TEXT PRIMARY KEY REFERENCES pipelines(id) ON DELETE CASCADE,
+      pr_url TEXT NOT NULL,
+      pr_number INTEGER NOT NULL,
+      follow_up TEXT NOT NULL DEFAULT 'none',
+      state TEXT NOT NULL DEFAULT 'watching',
+      detail TEXT NOT NULL DEFAULT '',
+      head_sha TEXT,
+      head_seen_at TEXT,
+      handled_sha TEXT,
+      green_sha TEXT,
+      merge_requested_sha TEXT,
+      updated_at TEXT NOT NULL
+    );
+  `);
+
   if (!db.prepare("SELECT 1 FROM pragma_table_info('durable_queue') WHERE name = 'docker_wait_run_id'").get()) {
     db.exec('ALTER TABLE durable_queue ADD COLUMN docker_wait_run_id TEXT');
   }

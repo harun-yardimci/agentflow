@@ -393,7 +393,7 @@ export interface VerificationSummary {
 
 export interface AttentionItem {
   id: string;
-  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget';
+  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget' | 'delivery';
   severity: 'high' | 'medium' | 'info';
   pipelineId: string;
   pipelineName: string;
@@ -740,6 +740,18 @@ export interface DynamicReplanResult {
   addedTaskIds: string[];
   cancelledTaskIds: string[];
   serializedEdges: number;
+}
+
+export type DeliveryFollowUp = 'none' | 'fix' | 'merge';
+
+export interface DeliveryWatch {
+  pipelineId: string;
+  prUrl: string;
+  prNumber: number;
+  followUp: DeliveryFollowUp;
+  state: 'watching' | 'fixing' | 'attention' | 'merged' | 'closed';
+  detail: string;
+  updatedAt: string;
 }
 
 export interface PrFeedbackSyncResult {
