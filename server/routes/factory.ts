@@ -86,7 +86,10 @@ const CreateBlueprintSchema = z.object({
       stageIndex: z.number().int().min(0).nullable().default(null),
       required: z.boolean().default(true),
       timeoutMs: z.number().int().positive().default(120_000),
-    })).default([]),
+    }).refine(
+      (gate) => gate.command.trim() || !['command', 'artifact_exists'].includes(gate.gateType),
+      { path: ['command'], message: 'This gate type needs a command or file path' },
+    )).default([]),
     defaultRules: z.string().default(''),
     previewCommand: z.string().optional(),
     taskTemplates: z.array(z.object({

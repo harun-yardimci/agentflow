@@ -22,7 +22,7 @@ vi.mock('../server/engine/worktree-e2e-runner.js', async (original) => ({
   runWorktreeE2eQa: async ({ artifactDir, workingDir }: { artifactDir: string; workingDir: string }) => {
     expect(existsSync(join(workingDir, 'feature.txt'))).toBe(true);
     const screenshotPath = join(artifactDir, 'qa.png');
-    writeFileSync(join(artifactDir, 'random.webm'), 'video-bytes');
+    writeFileSync(join(artifactDir, 'test-video.webm'), 'video-bytes');
     writeFileSync(screenshotPath, 'png-bytes');
     return { status: checksPassed ? 'passed' : 'failed', exitCode: 0, stdout: '', stderr: '', durationMs: 1, screenshotPath };
   },
@@ -69,7 +69,7 @@ describe('delivery PR video', () => {
     writeFileSync(join(bin, 'gh'), `#!/bin/sh
 echo "$@" >> "${root}/gh.log"
 case "$1 $2" in
-  "pr list") cat "${root}/pr" 2>/dev/null || true ;;
+  "pr list") case "$*" in *isCrossRepository*) cat "${root}/pr" 2>/dev/null || true ;; *) echo https://github.com/fork/r/pull/9 ;; esac ;;
   "pr create") echo https://github.com/o/r/pull/7 | tee "${root}/pr" ;;
   "pr comment") test ! -f "${root}/fail-comment" ;;
 esac

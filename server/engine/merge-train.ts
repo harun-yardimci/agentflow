@@ -315,7 +315,9 @@ export function createDeliveryPullRequest(
   try {
     const existing = execFileSync(
       'gh',
-      ['pr', 'list', '--head', branch, '--base', baseBranch, '--state', 'open', '--limit', '1', '--json', 'url', '--jq', '.[0].url // ""'],
+      ['pr', 'list', '--head', branch, '--base', baseBranch, '--state', 'open',
+        // --head matches the branch name only, so a fork's PR can show up here too.
+        '--json', 'url,isCrossRepository', '--jq', 'map(select(.isCrossRepository | not))[0].url // ""'],
       { cwd: gitRoot, stdio: 'pipe' },
     ).toString().trim();
     if (existing) return { ok: true, prUrl: existing, branch, created: false };

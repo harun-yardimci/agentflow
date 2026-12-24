@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
@@ -20,6 +21,7 @@ vi.mock('../server/db/connection.js', () => ({
 
 const { createPipeline, listPipelines } = await import('../server/services/pipeline-service.js');
 const { bootstrapFactoryProject } = await import('../server/services/project-bootstrap-service.js');
+const { createBlueprint, getBlueprint } = await import('../server/services/blueprint-service.js');
 const { addDetectedGates } = await import('../server/services/gate-detection-service.js');
 const { listPipelineGates, runVerificationGatesForTask } = await import('../server/engine/verification-runner.js');
 const { seedSafetyRules } = await import('../server/safety/index.js');
@@ -65,8 +67,47 @@ describe('default verification gates', () => {
     });
     expect(commands(createPipeline({ name: 'P', workingDir: dir }).id)).toEqual(['npm run build']);
 
+    writeScripts({ test: 'react-scripts test', build: 'nodemon build.js' });
+    expect(commands(createPipeline({ name: 'R', workingDir: dir }).id)).toEqual([]);
+    writeScripts({ test: 'react-scripts test --watchAll=false' });
+    expect(commands(createPipeline({ name: 'S', workingDir: dir }).id)).toEqual(['npm test']);
+
     writeScripts({ test: 'jest --watchAll=false' });
     expect(commands(createPipeline({ name: 'Q', workingDir: dir }).id)).toEqual(['npm test']);
+  });
+
+  it('runs the scripts of a repository subfolder from the worktree root and from the folder itself', () => {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    const app = join(dir, "it's app");
+    mkdirSync(app);
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ scripts: { lint: 'echo linted' } }));
+    const [command] = commands(createPipeline({ name: 'P', workingDir: app }).id);
+    for (const cwd of [dir, app]) {
+      expect(execFileSync('sh', ['-c', command!], { cwd, stdio: 'pipe' }).toString()).toContain('linted');
+    }
+
+    mkdirSync(join(app, 'node_modules'));
+    expect(commands(createPipeline({ name: 'Q', workingDir: app }).id)).toEqual([]);
+  });
+
+  it('uses npm in the sandbox, whose image has no other package manager', () => {
+    writeScripts({ lint: 'eslint .' });
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), '');
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('sandbox_enabled', 'true')").run();
+    expect(commands(createPipeline({ name: 'P', workingDir: dir }).id)).toEqual(['npm run lint']);
+  });
+
+  it('skips empty gates of stored blueprints', () => {
+    const gate = { stageIndex: null, required: true, timeoutMs: 1000 };
+    const { config } = getBlueprint('bp_existing_repo');
+    const { id } = createBlueprint({ name: 'Old', config: { ...config, defaultGates: [
+      { ...gate, name: 'Empty', gateType: 'command', command: '' },
+      { ...gate, name: 'Real', gateType: 'command', command: 'make check' },
+    ] } });
+    const { pipeline } = bootstrapFactoryProject({
+      name: 'Old', intent: 'x', blueprintId: id, createNew: false, workingDir: dir, autonomyMode: 'supervised',
+    });
+    expect(commands(pipeline.id)).toEqual(['make check']);
   });
 
   it('honors the per-pipeline and global opt-outs', () => {

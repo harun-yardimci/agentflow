@@ -249,7 +249,8 @@ router.get('/attention', (_req, res) => {
       p.name,
       p.created,
       p.budget_cap_usd AS cap_usd,
-      COALESCE(SUM(CASE WHEN t.archived_at IS NULL THEN COALESCE(t.cost_usd, 0) ELSE 0 END), 0) AS spent_usd
+      COALESCE(SUM(CASE WHEN t.archived_at IS NULL THEN COALESCE(t.cost_usd, 0) ELSE 0 END), 0)
+        + (SELECT COALESCE(SUM(gr.cost_usd), 0) FROM gate_runs gr WHERE gr.pipeline_id = p.id) AS spent_usd
     FROM pipelines p
     LEFT JOIN tasks t ON t.pipeline_id = p.id
     WHERE p.budget_cap_usd IS NOT NULL AND p.budget_cap_usd > 0

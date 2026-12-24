@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getPlaywrightStatus, runBrowserQaGate } from '../server/engine/browser-qa-runner.js';
+import { getPlaywrightStatus, runBrowserQaGate, VIDEO_FILE_NAME } from '../server/engine/browser-qa-runner.js';
 
 const { installed } = await getPlaywrightStatus();
 
@@ -39,6 +39,13 @@ describe.skipIf(!installed)('browser QA in a real browser', () => {
     expect((await run(true)).status).toBe('passed');
     expect(videos()).toHaveLength(1);
     expect(statSync(join(dir, videos()[0]!)).size).toBeGreaterThan(0);
+  }, 30_000);
+
+  it('keeps the video of the main page apart from popups', async () => {
+    body = '<h1>Main</h1><script>window.open("/popup")</script>';
+    await run(true);
+    expect(readdirSync(dir).filter((name) => name.endsWith('.webm')).length).toBeGreaterThan(1);
+    expect(statSync(join(dir, VIDEO_FILE_NAME)).size).toBeGreaterThan(0);
   }, 30_000);
 
   it.each([

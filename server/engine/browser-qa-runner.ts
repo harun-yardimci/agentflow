@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
@@ -50,6 +50,7 @@ interface ArtifactRow {
 
 const VIDEO_SLOW_MO_MS = 350;
 const VIDEO_HOLD_MS = 1_500;
+export const VIDEO_FILE_NAME = 'test-video.webm';
 
 const LOCAL_QA_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -199,6 +200,7 @@ interface PlaywrightPageLike {
   getByText?: (text: string, opts?: { exact?: boolean }) => InteractiveLocatorLike;
   waitForTimeout?: (ms: number) => Promise<void>;
   close?: () => Promise<void>;
+  video?: () => { path: () => Promise<string> } | null;
 }
 
 export function isLoopbackUrl(urlStr: string): boolean {
@@ -327,7 +329,7 @@ export async function runBrowserQaGate(options: {
   flowSteps?: E2eFlowStep[];
   /** Where to write the screenshot and video. Defaults to the pipeline's artifact directory. */
   artifactDir?: string;
-  /** Record the page to a .webm file in `artifactDir`, then show `tourUrls` in the same video. */
+  /** Record the page to `VIDEO_FILE_NAME` in `artifactDir`, then show `tourUrls` in the same video. */
   recordVideo?: boolean;
   tourUrls?: string[];
 }): Promise<BrowserQaOutcome> {
@@ -609,6 +611,11 @@ export async function runBrowserQaGate(options: {
     } finally {
       // Closing the page finishes writing the video.
       await page?.close?.().catch(() => { /* ignore */ });
+      if (options.recordVideo) {
+        // Popups are recorded to files of their own, so name the main page's video.
+        const recorded = await page?.video?.()?.path().catch(() => null);
+        if (recorded && existsSync(recorded)) renameSync(recorded, join(outDir, VIDEO_FILE_NAME));
+      }
       if (browser) {
         await browser.close().catch(() => { /* ignore */ });
       }

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -87,7 +87,12 @@ export function collectTaskChange(workingDir: string, baseSha: string): TaskChan
     // A private index lets untracked files show up in the diff without touching the task's own index.
     const env = { ...process.env, GIT_INDEX_FILE: join(indexDir, 'index') };
     git(workingDir, ['read-tree', 'HEAD'], env);
-    git(workingDir, ['add', '-A', '--', '.', ':(exclude,glob).agentflow/**', ':(exclude,glob).attachments/**'], env);
+    // AgentFlow links node_modules into worktrees, and a `node_modules/` ignore rule does not match a symlink.
+    const linkedModules = lstatSync(join(workingDir, 'node_modules'), { throwIfNoEntry: false })?.isSymbolicLink();
+    git(workingDir, [
+      'add', '-A', '--', '.', ':(exclude,glob).agentflow/**', ':(exclude,glob).attachments/**',
+      ...(linkedModules ? [':(exclude)node_modules'] : []),
+    ], env);
 
     const files = git(workingDir, ['diff', '--cached', '--name-only', '-z', '--no-renames', base], env)
       .split('\0')

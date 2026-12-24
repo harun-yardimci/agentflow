@@ -215,6 +215,8 @@ export function bootstrapFactoryProject(input: BootstrapProjectInput) {
   // Register blueprint default gates + any extra command gates
   let sortOrder = 0;
   for (const gate of blueprint.config.defaultGates) {
+    // Older blueprints can hold empty gates, which are rejected now. They never checked anything.
+    if (!gate.command.trim() && (gate.gateType === 'command' || gate.gateType === 'artifact_exists')) continue;
     createVerificationGate({
       pipelineId: pipeline.id,
       name: gate.name,

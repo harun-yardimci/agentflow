@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
-import { getGateArtifactsBaseDir, getPlaywrightStatus } from './browser-qa-runner.js';
+import { getGateArtifactsBaseDir, getPlaywrightStatus, VIDEO_FILE_NAME } from './browser-qa-runner.js';
 import { createDeliveryPullRequest, resolveDeliveryBranch } from './merge-train.js';
 import { listPipelineGates } from './verification-runner.js';
 import { isAutoWorktreeQaSpec, runWorktreeE2eQa } from './worktree-e2e-runner.js';
@@ -62,13 +62,13 @@ export async function recordDeliveryVideo(pipelineId: string): Promise<DeliveryR
       artifactDir: dir,
       recordVideo: true,
     });
-    const file = readdirSync(dir).find((name) => name.endsWith('.webm'));
-    if (!file || statSync(join(dir, file)).size === 0) {
+    const videoPath = join(dir, VIDEO_FILE_NAME);
+    if (!existsSync(videoPath) || statSync(videoPath).size === 0) {
       throw new AppError(400, `Could not record a video: ${(outcome.stderr || outcome.stdout).slice(0, 600)}`);
     }
     return {
       dir,
-      videoPath: join(dir, file),
+      videoPath,
       posterPath: outcome.screenshotPath && existsSync(outcome.screenshotPath) ? outcome.screenshotPath : null,
       commit,
       checksPassed: outcome.status === 'passed',

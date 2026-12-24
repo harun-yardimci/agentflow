@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { getDb } from '../db/connection.js';
 import { createVerificationGate, listPipelineGates, type GateType } from '../engine/verification-runner.js';
+import { getGitRoot } from '../engine/worktree-manager.js';
 
 type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 
@@ -24,6 +25,10 @@ export interface WorkspaceSnapshot {
   recentCommits: string[];
   /** Derived from the lockfile. Absent means npm. */
   packageManager?: PackageManager;
+  /** Path from the git root when the project is a subfolder of the repository. */
+  subfolder?: string;
+  /** A subfolder with its own node_modules: task worktrees only get the root's, so its scripts cannot run there. */
+  unlinkedModules?: boolean;
 }
 
 export interface PlannedGateProposal {
@@ -78,19 +83,37 @@ export function inspectWorkspaceSnapshot(workingDir: string): WorkspaceSnapshot 
   } catch { /* not a git repo or no commits yet */ }
 
   const packageManager = LOCKFILES.find(([file]) => existsSync(join(workingDir, file)))?.[1] ?? 'npm';
+  const realDir = realpathSync(workingDir);
+  const subfolder = relative(realpathSync(getGitRoot(workingDir)), realDir);
 
-  return { exists: true, topLevelEntries, packageName, scripts, recentCommits, packageManager };
+  return {
+    exists: true, topLevelEntries, packageName, scripts, recentCommits, packageManager,
+    ...(subfolder ? { subfolder, unlinkedModules: existsSync(join(workingDir, 'node_modules')) } : {}),
+  };
 }
 
 /** A script that always fails (npm init's placeholder) or never exits cannot be a gate. */
 function isRunnableScript(script: string | undefined): boolean {
   if (!script?.trim()) return false;
+  if (/\bnodemon\b/.test(script)) return false;
+  // These watch by default when CI is not set.
+  if (/\b(react-scripts|ng) test\b/.test(script)) return /--(watchAll|watch)=false|--no-watch\b|\bCI=(1|true)\b/.test(script);
   return !/no test specified/i.test(script) && !/(^|\s)--watch(All)?(=true)?(\s|$)|\b(tsc|jest|mocha|vitest) (-w|watch)\b/.test(script);
+}
+
+function isSandboxEnabled(): boolean {
+  const row = getDb().prepare("SELECT value FROM settings WHERE key = 'sandbox_enabled'")
+    .get() as { value: string } | undefined;
+  return row?.value === 'true';
 }
 
 /** Inspect package.json scripts to recommend concrete, runnable verification gates. */
 export function detectRecommendedGatesFromSnapshot(snapshot: WorkspaceSnapshot): PlannedGateProposal[] {
-  const pm = snapshot.packageManager ?? 'npm';
+  if (snapshot.unlinkedModules) return [];
+  // The sandbox image has no pnpm or bun, and npm runs the same scripts.
+  const pm = isSandboxEnabled() ? 'npm' : snapshot.packageManager ?? 'npm';
+  // Gates start in the worktree root, or in the subfolder itself when a task runs without a worktree.
+  const prefix = snapshot.subfolder ? `cd './${snapshot.subfolder.replaceAll("'", "'\\''")}' 2>/dev/null; ` : '';
   const candidates: Array<[script: string, name: string]> = [
     ['typecheck', 'TypeScript Check'],
     ['lint', 'Lint Check'],
@@ -102,7 +125,7 @@ export function detectRecommendedGatesFromSnapshot(snapshot: WorkspaceSnapshot):
     .map(([script, name]) => ({
       name,
       gateType: 'command',
-      command: script === 'test' && pm === 'npm' ? 'npm test' : `${pm} run ${script}`,
+      command: prefix + (script === 'test' && pm === 'npm' ? 'npm test' : `${pm} run ${script}`),
       stageIndex: null,
       required: true,
       timeoutMs: DETECTED_GATE_TIMEOUT_MS,

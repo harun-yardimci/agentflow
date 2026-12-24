@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
+import express from 'express';
 import type { ExecutorInput, ExecutorResult } from '../server/executor/types.js';
 import { createTestDb } from './helpers/test-db.js';
 
@@ -37,6 +39,7 @@ const { evaluateSelfHeal } = await import('../server/engine/self-healer.js');
 const { getPipelineBudgetStatus } = await import('../server/engine/budget-guard.js');
 const { selectReviewerModels } = await import('../server/engine/model-router.js');
 const { createPipeline } = await import('../server/services/pipeline-service.js');
+const { default: eventsRoutes } = await import('../server/routes/events.js');
 const { buildCliArgs, CLI_TEMPLATES } = await import('../server/executor/cli-templates.js');
 const { buildAgentContainerArgs } = await import('../server/executor/docker-sandbox.js');
 
@@ -190,12 +193,34 @@ describe('AI review gate', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('leaves out the node_modules link that AgentFlow adds to worktrees', () => {
+    commit('.gitignore', 'node_modules/\n');
+    symlinkSync(tmpdir(), join(dir, 'node_modules'));
+    expect(git('status', '--porcelain')).toContain('node_modules');
+    expect(collectTaskChange(dir, git('rev-parse', 'HEAD')).files).toEqual([]);
+  });
+
   it('names files that do not fit instead of dropping them', () => {
     commit('big.txt', 'x\n'.repeat(60_000));
     commit('b.ts', 'export const b = 1;\n');
     const change = collectTaskChange(dir, base);
     expect(change.omitted).toEqual(['big.txt']);
     expect(change.diff).toContain('+export const b = 1');
+  });
+
+  it('counts review cost in the budget alert', async () => {
+    db.prepare("UPDATE pipelines SET budget_cap_usd = 1 WHERE id = 'p1'").run();
+    const gate = createVerificationGate({ pipelineId: 'p1', name: 'Review', gateType: 'ai_review' });
+    db.prepare("INSERT INTO gate_runs (id, gate_id, pipeline_id, task_id, status, created_at, cost_usd) VALUES ('g1', ?, 'p1', 't1', 'passed', 'now', 1.5)")
+      .run(gate.id);
+    const server = express().use(eventsRoutes).listen(0, '127.0.0.1');
+    try {
+      await new Promise((done) => server.once('listening', done));
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/attention`);
+      expect(await res.text()).toContain('budget:p1');
+    } finally {
+      server.close();
+    }
   });
 
   it('accepts only complete verdicts', () => {
