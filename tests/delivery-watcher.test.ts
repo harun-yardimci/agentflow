@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
@@ -19,6 +19,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd,
 
 describe('delivery watcher', () => {
   const originalPath = process.env.PATH;
+  let template: string;
   let root: string;
   let repo: string;
 
@@ -42,21 +43,29 @@ describe('delivery watcher', () => {
     git(cwd, 'commit', '-m', `change ${file}`);
   };
 
-  beforeEach(() => {
-    testDb = createTestDb();
-    root = mkdtempSync(join(tmpdir(), 'af-watch-'));
-    repo = join(root, 'repo');
+  // Copying a prepared repository is much faster than running git for each test.
+  beforeAll(() => {
+    template = mkdtempSync(join(tmpdir(), 'af-watch-template-'));
+    const repo = join(template, 'repo');
     mkdirSync(repo);
-    git(root, 'init', '--bare', '-b', 'main', join(root, 'origin.git'));
+    git(template, 'init', '--bare', '-b', 'main', 'origin.git');
     git(repo, 'init', '-b', 'main');
     git(repo, 'config', 'user.email', 'test@agentflow.dev');
     git(repo, 'config', 'user.name', 'Test');
     commit(repo, 'a.txt', 'base\n');
-    git(repo, 'remote', 'add', 'origin', join(root, 'origin.git'));
+    git(repo, 'remote', 'add', 'origin', '../origin.git');
     git(repo, 'checkout', '-b', 'pipeline/p1');
     commit(repo, 'a.txt', 'ours\n');
     git(repo, 'push', 'origin', 'main', 'pipeline/p1');
     git(repo, 'checkout', 'main');
+  });
+  afterAll(() => rmSync(template, { recursive: true, force: true }));
+
+  beforeEach(() => {
+    testDb = createTestDb();
+    root = mkdtempSync(join(tmpdir(), 'af-watch-'));
+    cpSync(template, root, { recursive: true });
+    repo = join(root, 'repo');
     testDb.prepare("INSERT INTO agents (id, name, prompt) VALUES ('developer', 'Dev', '')").run();
     testDb.prepare("INSERT INTO pipelines (id, name, status, created, working_dir, git_branch, integration_branch, autonomy_mode) VALUES ('p1', 'App', 'completed', 'now', ?, 'main', 'pipeline/p1', 'autopilot')").run(repo);
 

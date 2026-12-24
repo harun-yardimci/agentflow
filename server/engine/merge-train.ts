@@ -263,6 +263,17 @@ function runStageMergeTrainLocked(pipelineId: string, stage?: number): MergeTrai
   }
 }
 
+/** The branch that delivery PRs merge into. */
+export function resolveBaseBranch(pipelineId: string): string {
+  const pipeline = getDb().prepare('SELECT working_dir, git_branch FROM pipelines WHERE id = ?')
+    .get(pipelineId) as { working_dir: string; git_branch: string | null } | undefined;
+  if (!pipeline) throw new AppError(404, 'Pipeline not found');
+  return assertSafeGitRef(
+    pipeline.git_branch?.trim() || (refExists('main', getGitRoot(pipeline.working_dir)) ? 'main' : 'master'),
+    'base branch',
+  );
+}
+
 /** Find the integration branch a delivery PR is opened from. */
 export function resolveDeliveryBranch(pipelineId: string) {
   const db = getDb();
@@ -285,10 +296,7 @@ export function resolveDeliveryBranch(pipelineId: string) {
     pipeline.integration_branch?.trim() || `pipeline/${pipeline.id}`,
     'integration branch',
   );
-  const baseBranch = assertSafeGitRef(
-    pipeline.git_branch?.trim() || (refExists('main', gitRoot) ? 'main' : 'master'),
-    'base branch',
-  );
+  const baseBranch = resolveBaseBranch(pipelineId);
 
   if (!refExists(`refs/heads/${branch}`, gitRoot)) {
     throw new AppError(400, `Integration branch '${branch}' does not exist yet. Run the merge train first.`);

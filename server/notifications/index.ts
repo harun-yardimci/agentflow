@@ -15,6 +15,8 @@ const NOTIFY_EVENTS = [
   'pipeline:failed',
   'delivery:attention',
   'delivery:merged',
+  'deploy:healthy',
+  'deploy:problem',
 ] as const;
 
 type NotifyEvent = typeof NOTIFY_EVENTS[number];
@@ -120,6 +122,14 @@ export function formatMessage(event: NotifyEvent, data: EventMap[NotifyEvent & k
     case 'delivery:merged': {
       const d = data as EventMap['delivery:merged'];
       return { emoji: '\ud83d\ude80', text: `PR #${d.prNumber} of "${d.pipelineName}" was merged\n\u2022 ${d.prUrl}` };
+    }
+    case 'deploy:healthy': {
+      const d = data as EventMap['deploy:healthy'];
+      return { emoji: '\ud83d\ude80', text: `"${d.pipelineName}" was deployed\n\u2022 ${d.detail}` };
+    }
+    case 'deploy:problem': {
+      const d = data as EventMap['deploy:problem'];
+      return { emoji: '\ud83d\udea8', text: `Deployment of "${d.pipelineName}" had a problem\n\u2022 ${d.detail}` };
     }
     default:
       return { emoji: '\u2139\ufe0f', text: `Event: ${event}` };

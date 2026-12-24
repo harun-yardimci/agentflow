@@ -104,7 +104,7 @@ router.get('/events/stream', (req, res) => {
 
 export interface AttentionItem {
   id: string;
-  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget' | 'delivery';
+  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget' | 'delivery' | 'deploy';
   severity: 'high' | 'medium' | 'info';
   pipelineId: string;
   pipelineName: string;
@@ -302,6 +302,32 @@ router.get('/attention', (_req, res) => {
       detail: d.detail,
       createdAt: d.updated_at,
       meta: { prUrl: d.pr_url },
+    });
+  }
+
+  // 7. Latest deployment did not go through
+  const deployments = db.prepare(`
+    SELECT d.pipeline_id, d.status, d.detail, d.finished_at, p.name
+    FROM deployments d JOIN pipelines p ON p.id = d.pipeline_id
+    WHERE d.status IN ('failed', 'rolled_back', 'down', 'unknown')
+      AND d.rowid = (SELECT MAX(rowid) FROM deployments WHERE pipeline_id = d.pipeline_id)
+  `).all() as Array<{ pipeline_id: string; status: string; detail: string; finished_at: string; name: string }>;
+  const titles: Record<string, string> = {
+    failed: 'Deployment failed', rolled_back: 'Deployment was rolled back',
+    down: 'The site may be down', unknown: 'Deployment was interrupted',
+  };
+  for (const d of deployments) {
+    items.push({
+      id: `deploy:${d.pipeline_id}`,
+      kind: 'deploy',
+      severity: d.status === 'down' || d.status === 'unknown' ? 'high' : 'medium',
+      pipelineId: d.pipeline_id,
+      pipelineName: d.name,
+      taskId: null,
+      taskName: null,
+      title: `${titles[d.status]}: "${d.name}"`,
+      detail: d.detail,
+      createdAt: d.finished_at,
     });
   }
 

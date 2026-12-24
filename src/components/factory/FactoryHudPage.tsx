@@ -30,6 +30,7 @@ import { useTelemetry } from '@/context/TelemetryContext';
 import { ConfirmDialog } from '@/components/atoms/ConfirmDialog';
 import { Modal, Select } from '@/components/ui';
 import { cn } from '@/lib/utils';
+import { DeployPanel } from './DeployPanel';
 import { TopologyCanvas } from './TopologyCanvas';
 import { ReactorCanvas } from './ReactorCanvas';
 import { DormantReactor } from './DormantReactor';
@@ -1610,6 +1611,8 @@ export function FactoryHudPage({
                       </div>
                     )}
                   </div>
+
+                  <DeployPanel key={pipeline.id} pipelineId={pipeline.id} />
 
                   {/* Live Preview Server Control + Embedded Frame */}
                   <div className="reactor-card relative space-y-4 overflow-hidden rounded-xl py-5 pr-5 pl-6">

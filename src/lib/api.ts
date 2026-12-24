@@ -22,6 +22,8 @@ import type {
   GateType,
   DeliveryFollowUp,
   DeliveryWatch,
+  DeployConfig,
+  Deployment,
   GitHubDeliveryStatus,
   GuardrailPolicy,
   LiveBenchmarkScenario,
@@ -963,6 +965,15 @@ export const setDeliveryFollowUp = (pipelineId: string, followUp: DeliveryFollow
     method: 'PUT',
     body: JSON.stringify({ followUp }),
   });
+
+export const fetchDeployments = (pipelineId: string) =>
+  request<{ config: DeployConfig | null; deployments: Deployment[] }>(`/factory/${pipelineId}/deployments`);
+
+export const saveDeployConfig = (pipelineId: string, config: DeployConfig) =>
+  request<DeployConfig>(`/factory/${pipelineId}/deploy-config`, { method: 'PUT', body: JSON.stringify(config) });
+
+export const startDeployment = (pipelineId: string) =>
+  request<Deployment>(`/factory/${pipelineId}/deployments`, { method: 'POST' });
 
 export const sendDirectorDirective = (pipelineId: string, directive: string, autoStart = true) =>
   request<DirectiveResult>(`/factory/${pipelineId}/directive`, {

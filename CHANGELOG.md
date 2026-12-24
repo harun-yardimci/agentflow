@@ -32,6 +32,14 @@ and AgentFlow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   merges, only when at least one check ran, none failed and no rule of the
   repository objects. Off by default. When it cannot continue it asks for you in
   the inbox, Telegram and Slack. Also available over MCP.
+- **Deploy, check and roll back.** Set a deploy command and a health URL in the
+  Delivery view. AgentFlow runs the command in a clean checkout of the base
+  branch, then requests the URL until it answers three times in a row. If it
+  does not within three minutes, the last healthy version is deployed again.
+  Put `{commit}` in the expected text to check that the new version is the one
+  answering. Start it by hand, or turn on "Deploy after merge" for PRs that
+  AgentFlow follows. Only code is rolled back, not database changes. Problems
+  show in the inbox, Telegram and Slack.
 - **Gate control over MCP.** `create_pipeline` accepts `gates`, `autoGates` and
   `autonomyMode`, `update_pipeline` accepts `autonomyMode`, and new tools list,
   add, detect and delete verification gates.

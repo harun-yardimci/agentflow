@@ -393,7 +393,7 @@ export interface VerificationSummary {
 
 export interface AttentionItem {
   id: string;
-  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget' | 'delivery';
+  kind: 'approval' | 'question' | 'auth_required' | 'verification_failed' | 'budget' | 'delivery' | 'deploy';
   severity: 'high' | 'medium' | 'info';
   pipelineId: string;
   pipelineName: string;
@@ -752,6 +752,25 @@ export interface DeliveryWatch {
   state: 'watching' | 'fixing' | 'attention' | 'merged' | 'closed';
   detail: string;
   updatedAt: string;
+}
+
+export interface DeployConfig {
+  command: string;
+  healthUrl: string;
+  healthText: string;
+  autoDeploy: boolean;
+}
+
+export interface Deployment {
+  id: string;
+  pipelineId: string;
+  commit: string | null;
+  trigger: 'manual' | 'merge';
+  status: 'queued' | 'deploying' | 'checking' | 'rolling_back' | 'healthy' | 'failed' | 'rolled_back' | 'down' | 'unknown';
+  detail: string;
+  output: string;
+  createdAt: string;
+  finishedAt: string | null;
 }
 
 export interface PrFeedbackSyncResult {

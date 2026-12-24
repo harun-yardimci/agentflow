@@ -126,6 +126,8 @@ export interface EventMap {
   };
   'delivery:attention': PipelineEvent & { prNumber: number; prUrl: string; detail: string };
   'delivery:merged': PipelineEvent & { prNumber: number; prUrl: string; detail: string };
+  'deploy:healthy': PipelineEvent & { deploymentStatus: string; detail: string };
+  'deploy:problem': PipelineEvent & { deploymentStatus: string; detail: string };
   'eval:completed': {
     evalId: string;
     suiteName: string;
