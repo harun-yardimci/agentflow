@@ -1,5 +1,5 @@
 import { getDb } from '../db/connection.js';
-import { getProviderKey } from '../lib/provider-utils.js';
+import { getModelCliFlag, getProviderKey } from '../lib/provider-utils.js';
 import { getPipelineBudgetStatus } from './budget-guard.js';
 
 export type RoutingTier = 'fast' | 'balanced' | 'deep';
@@ -373,6 +373,36 @@ export function selectFailoverModel(input: {
     tier,
     reason: `Cross-provider failover (${input.failureKind}): ${fromProvider} → ${winner.provider} [${tier} tier]`,
   };
+}
+
+/**
+ * Models that can review work written by `authorModel`, best first: one per other enabled provider,
+ * then a different model of the author's own provider for single-provider setups.
+ */
+export function selectReviewerModels(authorModel: string): string[] {
+  const authorProvider = getProviderKey(authorModel);
+  const authorTier = inferModelTier(authorModel);
+  const tier: RoutingTier = authorTier === 'fast' ? 'balanced' : authorTier;
+
+  const reviewers: string[] = [];
+  const excludeProviders: string[] = [];
+  for (;;) {
+    const next = selectFailoverModel({ currentModel: authorModel, failureKind: 'error', tier, excludeProviders });
+    if (!next) break;
+    reviewers.push(next.toModel);
+    excludeProviders.push(next.toProvider);
+  }
+
+  const authorFlag = getModelCliFlag(authorModel);
+  const enabled = new Set(
+    (getDb().prepare('SELECT id FROM models WHERE provider = ? AND enabled = 1').all(authorProvider) as Array<{ id: string }>)
+      .map((row) => row.id),
+  );
+  const sibling = [...(PROVIDER_TIERS[authorProvider]?.[tier] ?? []), ...(PROVIDER_TIERS[authorProvider]?.balanced ?? [])]
+    .find((id) => enabled.has(id) && id !== authorModel && getModelCliFlag(id) !== authorFlag);
+  // Keep room for it: the caller tries only a few models.
+  if (sibling) reviewers.splice(2, 0, sibling);
+  return reviewers;
 }
 
 export function isAdaptiveRoutingEnabled(): boolean {

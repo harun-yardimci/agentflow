@@ -23,6 +23,8 @@ export interface ExecutorInput {
   includePartialMessages?: boolean;
   /** Force non-interactive permission-skipping mode for CLI executors */
   forceSkipPermissions?: boolean;
+  /** Let the agent read the workspace but not change it. Overrides forceSkipPermissions. */
+  readOnly?: boolean;
   /** Enable interactive mode (bidirectional control protocol via stdin/stdout) */
   interactiveMode?: boolean;
   /** Resume a previous CLI session by ID (for follow-up context continuity) */

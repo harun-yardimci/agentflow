@@ -7,10 +7,11 @@ import { checkCommand } from '../safety/index.js';
 import { logTimestamp } from '../lib/log-timestamp.js';
 import { eventBus } from './event-bus.js';
 import { fetchLoopbackSafely, runBrowserQaGate, saveGateArtifact } from './browser-qa-runner.js';
+import { runReviewGate } from './review-gate.js';
 import { isAutoWorktreeQaSpec, runWorktreeE2eQa } from './worktree-e2e-runner.js';
 import { getDockerSandboxStatus, runCommandInDockerSandbox } from '../executor/docker-sandbox.js';
 
-export type GateType = 'command' | 'git_clean_commit' | 'artifact_exists' | 'http_health' | 'browser_qa';
+export type GateType = 'command' | 'git_clean_commit' | 'artifact_exists' | 'http_health' | 'browser_qa' | 'ai_review';
 
 export interface VerificationGate {
   id: string;
@@ -42,6 +43,9 @@ export interface GateRunRecord {
   stderr: string;
   durationMs: number;
   createdAt: string;
+  /** Model that ran an AI review. */
+  modelUsed?: string | null;
+  costUsd?: number;
 }
 
 export interface VerificationSummary {
@@ -82,10 +86,14 @@ interface GateRunRow {
   stderr: string;
   duration_ms: number;
   created_at: string;
+  model_used?: string | null;
+  cost_usd?: number;
 }
 
 const MAX_GATE_OUTPUT = 32 * 1024;
 const MAX_STREAM_BUFFER = 64 * 1024;
+const DEFAULT_GATE_TIMEOUT_MS = 120_000;
+const DEFAULT_REVIEW_TIMEOUT_MS = 900_000;
 
 function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
   if (!pid) return;
@@ -136,6 +144,8 @@ function toGateRun(row: GateRunRow): GateRunRecord {
     stderr: row.stderr ?? '',
     durationMs: row.duration_ms ?? 0,
     createdAt: row.created_at,
+    modelUsed: row.model_used ?? null,
+    costUsd: row.cost_usd ?? 0,
   };
 }
 
@@ -164,6 +174,10 @@ export function createVerificationGate(input: {
   const createdAt = new Date().toISOString();
 
   const trimmedCommand = input.command?.trim() ?? '';
+  // An empty command or artifact list always passes, which would report unchecked work as verified.
+  if (!trimmedCommand && (input.gateType === 'command' || input.gateType === 'artifact_exists')) {
+    throw new AppError(400, `Gate '${input.name.trim()}' needs a ${input.gateType === 'command' ? 'command' : 'file path'}`);
+  }
   if (input.gateType === 'command' && trimmedCommand) {
     const safety = checkCommand(trimmedCommand);
     if (!safety.allowed) {
@@ -186,7 +200,7 @@ export function createVerificationGate(input: {
     input.gateType,
     trimmedCommand,
     input.required === false ? 0 : 1,
-    input.timeoutMs ?? 120_000,
+    input.timeoutMs ?? (input.gateType === 'ai_review' ? DEFAULT_REVIEW_TIMEOUT_MS : DEFAULT_GATE_TIMEOUT_MS),
     input.sortOrder ?? 0,
     input.enabled === false ? 0 : 1,
     createdAt,
@@ -587,7 +601,9 @@ export async function runPipelineFinalGates(
   totalGates: number;
   failedGates: Array<{ name: string; gateType: GateType; status: string; error: string }>;
 }> {
-  const gates = listPipelineGates(pipelineId).filter((g) => g.enabled && g.required && g.taskId === null);
+  // AI review judges one task's change, and every merged task has already passed it.
+  const gates = listPipelineGates(pipelineId)
+    .filter((g) => g.enabled && g.required && g.taskId === null && g.gateType !== 'ai_review');
   const failedGates: Array<{ name: string; gateType: GateType; status: string; error: string }> = [];
 
   for (const gate of gates) {
@@ -662,6 +678,9 @@ export async function runVerificationGatesForTask(options: {
     }
   }
 
+  // Reviews cost money, so run them last and only on work that passes every other check.
+  gates.sort((a, b) => Number(a.gateType === 'ai_review') - Number(b.gateType === 'ai_review'));
+
   if (gates.length === 0) {
     db.prepare("UPDATE tasks SET verification_status = 'none' WHERE id = ?").run(options.taskId);
     return {
@@ -679,8 +698,9 @@ export async function runVerificationGatesForTask(options: {
   const insertRun = db.prepare(`
     INSERT INTO gate_runs (
       id, gate_id, pipeline_id, task_id, run_id, attempt_number,
-      status, exit_code, stdout, stderr, duration_ms, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      status, exit_code, stdout, stderr, duration_ms, created_at,
+      model_used, tokens_used, cost_usd
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const runs: GateRunRecord[] = [];
@@ -688,6 +708,7 @@ export async function runVerificationGatesForTask(options: {
   const optionalFailed: GateRunRecord[] = [];
 
   for (const gate of gates) {
+    if (gate.gateType === 'ai_review' && requiredFailed.length > 0) break;
     const { taskId, taskName } = source && sourceOnly.has(gate.id) ? source : options;
     options.signal?.throwIfAborted();
     eventBus.emit('gate:started', {
@@ -709,6 +730,9 @@ export async function runVerificationGatesForTask(options: {
       durationMs: number;
       screenshotPath?: string;
       meta?: Record<string, unknown>;
+      modelUsed?: string;
+      tokensUsed?: number;
+      costUsd?: number;
     };
 
     if (gate.gateType === 'git_clean_commit') {
@@ -730,6 +754,18 @@ export async function runVerificationGatesForTask(options: {
             pipelineId: options.pipelineId,
             timeoutMs: gate.timeoutMs,
           });
+    } else if (gate.gateType === 'ai_review') {
+      outcome = await runReviewGate({
+        pipelineId: options.pipelineId,
+        taskId,
+        gateId: gate.id,
+        runId: options.runId,
+        recoveredTaskId: source?.taskId === taskId ? undefined : source?.taskId,
+        workingDir: options.workingDir,
+        focus: gate.command,
+        timeoutMs: gate.timeoutMs,
+        signal: options.signal,
+      });
     } else {
       outcome = await runCommandGate(gate.command, options.workingDir, gate.timeoutMs, options.signal);
     }
@@ -751,6 +787,9 @@ export async function runVerificationGatesForTask(options: {
       outcome.stderr,
       outcome.durationMs,
       createdAt,
+      outcome.modelUsed ?? null,
+      outcome.tokensUsed ?? 0,
+      outcome.costUsd ?? 0,
     );
 
     if (outcome.screenshotPath) {
@@ -782,6 +821,8 @@ export async function runVerificationGatesForTask(options: {
       stderr: outcome.stderr,
       durationMs: outcome.durationMs,
       createdAt,
+      modelUsed: outcome.modelUsed ?? null,
+      costUsd: outcome.costUsd ?? 0,
     };
     runs.push(record);
 

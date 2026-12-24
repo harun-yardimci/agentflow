@@ -7,6 +7,7 @@ import { AppError } from '../middleware/error-handler.js';
 import { createPipeline, getPipeline } from './pipeline-service.js';
 import { getBlueprint } from './blueprint-service.js';
 import { createVerificationGate } from '../engine/verification-runner.js';
+import { addDefaultReviewGate, addDetectedGates, isAutoGatesEnabled } from './gate-detection-service.js';
 import { saveDraftContract, synthesizeTasksFromBlueprint } from './spec-planner-service.js';
 import { ensureCiWorkflow } from './github-delivery-service.js';
 
@@ -196,6 +197,7 @@ export function bootstrapFactoryProject(input: BootstrapProjectInput) {
     autonomyMode,
     budgetCapUsd,
     blueprintId: blueprint.id,
+    autoGates: false, // added below, after the blueprint and caller gates they must not duplicate
     stages: blueprint.config.stages.map((s, idx) => ({
       name: s.name,
       sortOrder: idx,
@@ -239,6 +241,12 @@ export function bootstrapFactoryProject(input: BootstrapProjectInput) {
       });
     }
   }
+
+  // A new project has no scripts to run yet. Its gates come from the planner or "Detect from project".
+  if (!input.createNew && isAutoGatesEnabled()) {
+    addDetectedGates(pipeline.id, targetDir);
+  }
+  if (isAutoGatesEnabled()) addDefaultReviewGate(pipeline.id, autonomyMode);
 
   // Create initial draft contract
   const contract = saveDraftContract({

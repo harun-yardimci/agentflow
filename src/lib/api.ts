@@ -812,6 +812,9 @@ export const createPipelineGate = (
     body: JSON.stringify(data),
   });
 
+export const detectPipelineGates = (pipelineId: string) =>
+  request<{ added: number; gates: VerificationGate[] }>(`/pipelines/${pipelineId}/gates/detect`, { method: 'POST' });
+
 export const deletePipelineGate = (gateId: string) =>
   request<{ deleted: boolean }>(`/gates/${gateId}`, { method: 'DELETE' });
 

@@ -442,6 +442,8 @@ export function buildAgentContainerArgs(options: {
   claudeLoginStdin?: boolean;
   config?: Partial<SandboxConfig>;
   containerName?: string;
+  /** Mount the workspace and its git data read-only. */
+  readOnlyWorkspace?: boolean;
 }): string[] {
   const base = getSandboxConfig();
   const image = options.config?.agentImage && SAFE_IMAGE_RE.test(options.config.agentImage)
@@ -462,6 +464,8 @@ export function buildAgentContainerArgs(options: {
   const absWorkDir = resolve(options.workingDir);
   assertSafeMountPath(absWorkDir, 'Workspace path');
 
+  const readOnly = options.readOnlyWorkspace ? ',readonly' : '';
+
   const dockerArgs: string[] = [
     'run',
     '--rm',
@@ -481,7 +485,7 @@ export function buildAgentContainerArgs(options: {
     // Agents require outbound HTTPS egress to reach LLM APIs
     '--network', 'bridge',
     '--tmpfs', '/tmp:rw,nosuid,size=1g',
-    '--mount', `type=bind,source=${absWorkDir},target=/workspace`,
+    '--mount', `type=bind,source=${absWorkDir},target=/workspace${readOnly}`,
     '-w', '/workspace',
     '-e', 'HOME=/tmp',
   );
@@ -508,9 +512,9 @@ export function buildAgentContainerArgs(options: {
   // If running inside a git worktree, mount its shared git common dir at the identical path so git commands work
   const gitCommonDir = resolveWorktreeGitCommonDir(absWorkDir);
   if (gitCommonDir && gitCommonDir !== absWorkDir) {
-    dockerArgs.push('--mount', `type=bind,source=${gitCommonDir},target=${gitCommonDir}`);
-    overlayReadOnlyGitGuards(gitCommonDir, gitCommonDir);
-  } else {
+    dockerArgs.push('--mount', `type=bind,source=${gitCommonDir},target=${gitCommonDir}${readOnly}`);
+    if (!readOnly) overlayReadOnlyGitGuards(gitCommonDir, gitCommonDir);
+  } else if (!readOnly) {
     const localDotGit = join(absWorkDir, '.git');
     try {
       if (existsSync(localDotGit) && lstatSync(localDotGit).isDirectory()) {
@@ -520,7 +524,7 @@ export function buildAgentContainerArgs(options: {
   }
 
   // Safely mount verified repo-owned symlinked node_modules read-only
-  const safeNm = resolveSafeNodeModulesMount(absWorkDir);
+  const safeNm = readOnly ? null : resolveSafeNodeModulesMount(absWorkDir);
   if (safeNm) {
     dockerArgs.push('--mount', `type=bind,source=${safeNm},target=/workspace/node_modules,readonly`);
   }

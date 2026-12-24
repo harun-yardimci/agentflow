@@ -64,7 +64,7 @@ function getPodTone(task: Task): {
         dotColor: '#10B981',
         rgb: [16, 185, 129],
         wireColor: '#10B981',
-        label: task.verificationStatus === 'passed' ? 'Verified' : 'Done',
+        label: task.verificationStatus === 'passed' ? 'Verified' : task.verificationStatus === 'none' ? 'Unverified' : 'Done',
         pulse: false,
       };
     case 'awaiting_approval':

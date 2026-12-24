@@ -285,6 +285,11 @@ export function TaskCard({
         <Badge size="sm" tone={taskTypeTone(task.taskType)}>
           {task.taskType}
         </Badge>
+        {task.status === 'completed' && task.verificationStatus === 'none' && (
+          <Badge size="sm" title="No verification gate checked this task" tone="warning">
+            unverified
+          </Badge>
+        )}
         {task.interactiveMode && task.status === 'running' && (task.pendingQuestions ?? 0) > 0 && (
           <Badge size="sm" tone="warning">
             {task.pendingQuestions} question

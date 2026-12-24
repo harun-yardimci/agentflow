@@ -5,6 +5,34 @@ All notable changes to AgentFlow are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and AgentFlow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Default verification gates.** New pipelines in an existing project get the
+  typecheck, lint, test and build scripts from `package.json` as required
+  gates. Placeholder and watch-mode scripts are skipped. Turn this off in
+  Settings, or pass `autoGates: false` for one pipeline. Existing pipelines are
+  unchanged; use "Detect from project" in the factory view.
+- **AI review gate.** A model other than the author reviews each task's change
+  with read-only access and must approve it. Blocking findings go back to the
+  author through the self-heal loop. A model from another provider is preferred.
+  If no reviewer can answer, the task is not approved. New autopilot and
+  gates-only pipelines get this gate by default; add `ai_review` to others in
+  the factory view or over MCP. Review cost counts toward the pipeline budget.
+- **Gate control over MCP.** `create_pipeline` accepts `gates`, `autoGates` and
+  `autonomyMode`, `update_pipeline` accepts `autonomyMode`, and new tools list,
+  add, detect and delete verification gates.
+
+### Changed
+
+- Tasks that complete without a gate now show as unverified instead of done.
+
+### Fixed
+
+- Command and artifact gates without a command or path are rejected. They
+  always passed before.
+
 ## [3.0.0] — 2026-12-23
 
 ### Upgrade notes

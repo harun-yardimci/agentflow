@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getDb } from '../db/connection.js';
 import { getProviderKey } from '../lib/provider-utils.js';
+import { REVIEW_UNAVAILABLE_EXIT } from './review-gate.js';
 import type { GateRunRecord } from './verification-runner.js';
 
 export interface FailureFingerprint {
@@ -177,6 +178,19 @@ export function evaluateSelfHeal(options: {
   const db = getDb();
   const fp = computeFailureFingerprint(options.failedRuns, options.workingDir);
   const nextHealCount = options.currentHealCount + 1;
+
+  if (options.failedRuns.length > 0
+    && options.failedRuns.every((run) => run.gateType === 'ai_review' && run.exitCode === REVIEW_UNAVAILABLE_EXIT)) {
+    return {
+      shouldHeal: false,
+      reason: `AI review could not run, so the change is not approved. ${options.failedRuns[0]!.stderr.slice(0, 600)}`,
+      thrashDetected: false,
+      nextHealCount,
+      escalatedModel: null,
+      feedbackPrompt: '',
+      signature: fp.signature,
+    };
+  }
 
   // Check if we've hit the identical failure signature on the previous heal attempt (thrash detection)
   const memKey = `task:${options.taskId}:last_gate_signature`;

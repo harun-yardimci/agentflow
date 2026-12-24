@@ -110,6 +110,8 @@ const DEFAULT_SETTINGS = [
   { key: 'agent_sandbox_enabled', value: 'false' },
   { key: 'agent_sandbox_image', value: 'agentflow-sandbox:3.0' },
   { key: 'dynamic_replanning', value: 'true' },
+  { key: 'auto_verification_gates', value: 'true' },
+  { key: 'auto_review_gate', value: 'true' },
 ];
 
 export function seedDatabase(db: Database.Database): void {

@@ -1,3 +1,5 @@
+import { addDetectedGates } from '../services/gate-detection-service.js';
+import { GateFieldsSchema } from '../types/api.js';
 import { Router } from 'express';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
@@ -19,14 +21,8 @@ const router = Router();
 const getParam = (value: string | string[]): string =>
   Array.isArray(value) ? value[0] ?? '' : value;
 
-const CreateGateSchema = z.object({
+const CreateGateSchema = GateFieldsSchema.extend({
   taskId: z.string().nullable().optional(),
-  stageIndex: z.number().int().min(0).nullable().optional(),
-  name: z.string().min(1).max(120),
-  gateType: z.enum(['command', 'git_clean_commit', 'artifact_exists', 'http_health', 'browser_qa']).default('command'),
-  command: z.string().max(2000).default(''),
-  required: z.boolean().default(true),
-  timeoutMs: z.number().int().positive().max(1_800_000).default(120_000),
   sortOrder: z.number().int().min(0).default(0),
   enabled: z.boolean().default(true),
 });
@@ -320,6 +316,16 @@ router.post('/pipelines/:id/gates', validate(CreateGateSchema), (req, res) => {
     enabled: body.enabled,
   });
   res.status(201).json(created);
+});
+
+router.post('/pipelines/:id/gates/detect', (req, res) => {
+  const pipelineId = getParam(req.params.id);
+  const row = getDb().prepare('SELECT working_dir FROM pipelines WHERE id = ?')
+    .get(pipelineId) as { working_dir: string } | undefined;
+  if (!row) throw new AppError(404, 'Pipeline not found');
+
+  const added = addDetectedGates(pipelineId, row.working_dir);
+  res.json({ added, gates: listPipelineGates(pipelineId) });
 });
 
 router.delete('/gates/:gateId', (req, res) => {

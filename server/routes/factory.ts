@@ -80,7 +80,7 @@ const CreateBlueprintSchema = z.object({
     enabledAgents: z.array(z.string()),
     defaultGates: z.array(z.object({
       name: z.string().min(1),
-      gateType: z.enum(['command', 'git_clean_commit', 'artifact_exists', 'http_health', 'browser_qa']),
+      gateType: z.enum(['command', 'git_clean_commit', 'artifact_exists', 'http_health', 'browser_qa', 'ai_review']),
       command: z.string().default(''),
       stageIndex: z.number().int().min(0).nullable().default(null),
       required: z.boolean().default(true),

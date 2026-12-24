@@ -87,6 +87,8 @@ export function AutonomySettingsTab({
   const crossProviderFailover = settings.cross_provider_failover !== 'false';
   const durableAutoResume = settings.durable_auto_resume !== 'false';
   const dynamicReplanning = settings.dynamic_replanning !== 'false';
+  const autoVerificationGates = settings.auto_verification_gates !== 'false';
+  const autoReviewGate = settings.auto_review_gate !== 'false';
   const scopeEnforcement = settings.scope_enforcement ?? 'warn';
   const sandboxEnabled = settings.sandbox_enabled === 'true';
   const agentSandboxEnabled = settings.agent_sandbox_enabled === 'true';
@@ -395,6 +397,36 @@ export function AutonomySettingsTab({
             <ToggleSwitch
               checked={dynamicReplanning}
               onChange={() => updateField('dynamic_replanning', dynamicReplanning ? 'false' : 'true')}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-white/[0.06] pt-3">
+            <div>
+              <div className="font-mono text-xs font-medium text-zinc-200">
+                Default Verification Gates
+              </div>
+              <p className="text-xs text-zinc-400">
+                Adds the typecheck, lint, test and build scripts in package.json as required gates on new pipelines.
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={autoVerificationGates}
+              onChange={() => updateField('auto_verification_gates', autoVerificationGates ? 'false' : 'true')}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-white/[0.06] pt-3">
+            <div>
+              <div className="font-mono text-xs font-medium text-zinc-200">
+                AI Review Gate
+              </div>
+              <p className="text-xs text-zinc-400">
+                On new autopilot and gates-only pipelines, a model other than the author must approve each task. Requires Default Verification Gates. Each review uses tokens.
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={autoReviewGate}
+              onChange={() => updateField('auto_review_gate', autoReviewGate ? 'false' : 'true')}
             />
           </div>
 

@@ -1789,6 +1789,10 @@ export async function runTask(taskId: string, followUpPrompt?: string): Promise<
   // (retryTask resets iteration to 0 for re-runs, but session history persists in execution_runs)
   const cycle = getOrCreateActiveCycle(taskId, 'executor');
   reopenCycle(cycle.id);
+  // AI review compares against the first commit of the cycle, so self-heal attempts are reviewed as one change.
+  if (preRunHeadSha) {
+    db.prepare('UPDATE task_cycles SET base_sha = ? WHERE id = ? AND base_sha IS NULL').run(preRunHeadSha, cycle.id);
+  }
   // Retries, steering and healing must verify the cumulative change for this cycle.
   if (preRunHeadSha && task.owned_paths_json && task.owned_paths_json !== '[]') {
     const key = `task:${taskId}:cycle:${cycle.id}:scope_base`;

@@ -7,7 +7,7 @@ export type ModelKey = string;
 export type TaskPriority = 'urgent' | 'high' | 'medium' | 'low';
 export type PageId = 'pipelines' | 'blueprints' | 'agents' | 'models' | 'settings';
 export type AutonomyMode = 'autopilot' | 'gates_only' | 'supervised';
-export type GateType = 'command' | 'git_clean_commit' | 'artifact_exists' | 'http_health' | 'browser_qa';
+export type GateType = 'command' | 'git_clean_commit' | 'artifact_exists' | 'http_health' | 'browser_qa' | 'ai_review';
 export type VerificationStatus = 'none' | 'running' | 'passed' | 'healing' | 'failed';
 export type LogType = 'info' | 'success' | 'warning' | 'error' | 'model';
 
@@ -379,6 +379,8 @@ export interface GateRunRecord {
   stderr: string;
   durationMs: number;
   createdAt: string;
+  modelUsed?: string | null;
+  costUsd?: number;
 }
 
 export interface VerificationSummary {
