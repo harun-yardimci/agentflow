@@ -90,7 +90,7 @@ describe('Phase 2: Factory Blueprints, Zero-to-One Bootstrap & Spec-First Planne
     expect(result.pipeline.tasks[1]?.ownedPaths.length).toBeGreaterThan(0);
 
     const gates = listPipelineGates(result.pipeline.id);
-    expect(gates.length).toBe(2); // Clean Git Commit + Typecheck
+    expect(gates.length).toBe(3); // Clean Git Commit + Typecheck + AI Review
 
     const snap = inspectWorkspaceSnapshot(result.workingDir);
     expect(snap.exists).toBe(true);

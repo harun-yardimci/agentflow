@@ -108,6 +108,7 @@ export function FactoryHudPage({
   );
   const [hudMode, setHudMode] = useState<HudMode>('reactor');
   const [reactorLayout, setReactorLayout] = useState<'reactor' | 'dag'>('reactor');
+  const [includePrVideo, setIncludePrVideo] = useState(false);
   const [deliveryTab, setDeliveryTab] = useState<'preview' | 'git'>('preview');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [showAddTask, setShowAddTask] = useState(false);
@@ -319,8 +320,14 @@ export function FactoryHudPage({
     const targetPid = pipeline.id;
     await withBusy('pr', async () => {
       try {
-        const res = await api.deliverFactoryPr(targetPid);
-        flashToast(`PR created: ${res.prUrl}`);
+        const res = await api.deliverFactoryPr(targetPid, { includeVideo: includePrVideo });
+        const video = !res.video
+          ? ''
+          : res.video.error
+            ? ` ${res.video.error}`
+            : res.video.checksPassed ? ' Video added.' : ' Video added. Browser checks failed during the recording.';
+        flashToast(`${res.created ? 'PR created' : 'PR updated'}: ${res.prUrl}${video && '.'}${video}`);
+        setIncludePrVideo(false);
       } catch (err) {
         flashToast(err instanceof Error ? err.message : 'PR delivery failed');
       }
@@ -476,7 +483,7 @@ export function FactoryHudPage({
     const resolvedCmd = newGateType === 'browser_qa' && !newGateCmd.trim()
       ? 'auto'
       : newGateCmd.trim();
-    if (newGateType !== 'git_clean_commit' && newGateType !== 'browser_qa' && !resolvedCmd) {
+    if (newGateType !== 'git_clean_commit' && newGateType !== 'browser_qa' && newGateType !== 'ai_review' && !resolvedCmd) {
       flashToast(`Please provide a ${newGateType === 'http_health' ? 'local URL' : newGateType === 'artifact_exists' ? 'file path' : 'shell command'} for this gate`);
       return;
     }
@@ -493,6 +500,17 @@ export function FactoryHudPage({
       flashToast('Verification gate added');
     } catch (err) {
       flashToast(err instanceof Error ? err.message : 'Failed to add gate');
+    }
+  };
+
+  const handleDetectGates = async () => {
+    if (!pipeline) return;
+    try {
+      const { added } = await api.detectPipelineGates(pipeline.id);
+      await loadFactoryMeta(pipeline.id);
+      flashToast(added > 0 ? `Added ${added} gate(s) from package.json` : 'No new gates found in package.json');
+    } catch (err) {
+      flashToast(err instanceof Error ? err.message : 'Failed to detect gates');
     }
   };
 
@@ -1233,6 +1251,18 @@ export function FactoryHudPage({
                   <p className="text-xs text-zinc-400">
                     Tasks cannot complete until required gates pass. Failed gates trigger autonomous self-healing loops.
                   </p>
+                  {gates.length === 0 && (
+                    <p className="rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-3 py-2 text-xs text-amber-200">
+                      No gates yet. Tasks will complete unverified.
+                    </p>
+                  )}
+                  <button
+                    className="cursor-pointer rounded-full border border-white/[0.1] bg-white/[0.04] px-3 py-1 font-mono text-[10px] text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-200"
+                    onClick={() => void handleDetectGates()}
+                    type="button"
+                  >
+                    Detect from project
+                  </button>
 
                   <div className="space-y-2">
                     {gates.map((g) => (
@@ -1278,6 +1308,7 @@ export function FactoryHudPage({
                         <option value="artifact_exists">artifact_exists</option>
                         <option value="http_health">http_health</option>
                         <option value="browser_qa">browser_qa</option>
+                        <option value="ai_review">ai_review</option>
                       </Select>
                     </div>
                     {newGateType !== 'git_clean_commit' && (
@@ -1287,6 +1318,8 @@ export function FactoryHudPage({
                         placeholder={
                           newGateType === 'artifact_exists'
                             ? 'Relative paths: .agentflow/SPEC.md, README.md'
+                            : newGateType === 'ai_review'
+                              ? 'Optional focus: security, error handling'
                             : newGateType === 'browser_qa'
                               ? 'auto (worktree E2E), /route, or http://localhost:4170/'
                               : newGateType === 'http_health'
@@ -1474,8 +1507,21 @@ export function FactoryHudPage({
                         onClick={() => void handleDeliverPr()}
                         type="button"
                       >
-                        {isBusy('pr') ? 'Opening PR...' : 'Create GitHub PR'}
+                        {isBusy('pr') ? (includePrVideo ? 'Recording video...' : 'Opening PR...') : 'Create GitHub PR'}
                       </button>
+                      <label
+                        className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300"
+                        title="Records the app once from the integration branch and links the video in the PR. The local copy is deleted after upload. Needs Playwright."
+                      >
+                        <input
+                          checked={includePrVideo}
+                          className="h-3.5 w-3.5 cursor-pointer accent-sky-400"
+                          disabled={isBusy('pr')}
+                          onChange={(e) => setIncludePrVideo(e.target.checked)}
+                          type="checkbox"
+                        />
+                        Add test video
+                      </label>
                       <button
                         className="cursor-pointer rounded-full border border-violet-400/40 bg-violet-500/15 px-4 py-1.5 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-50"
                         disabled={isBusy('pr_sync')}

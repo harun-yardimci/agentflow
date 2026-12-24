@@ -15,7 +15,14 @@ import {
   listBlackboard,
   upsertBlackboardEntry,
 } from '../server/engine/director-service.js';
-import { listTaskGateRuns } from '../server/engine/verification-runner.js';
+import {
+  createVerificationGate,
+  deleteVerificationGate,
+  listPipelineGates,
+  listTaskGateRuns,
+} from '../server/engine/verification-runner.js';
+import { addDetectedGates } from '../server/services/gate-detection-service.js';
+import { GateFieldsSchema } from '../server/types/api.js';
 import { createPlaybook, listPlaybooks } from '../server/services/playbook-service.js';
 import { forkTaskFromCheckpoint, listTaskCheckpoints } from '../server/services/checkpoint-service.js';
 import { getDockerSandboxStatus } from '../server/executor/docker-sandbox.js';
@@ -83,7 +90,7 @@ export function createMcpServer(): McpServer {
 
   server.tool(
     'create_pipeline',
-    'Create a new pipeline',
+    'Create a new pipeline. Test, lint and build gates are detected from package.json. For other projects pass gates, or tasks complete unverified',
     {
       name: z.string().describe('Pipeline name'),
       workingDir: z.string().trim().min(1).describe('Working directory path'),
@@ -96,13 +103,19 @@ export function createMcpServer(): McpServer {
         dependsOn: z.array(z.string()),
         input: z.string(),
       })).optional().describe('Optional initial tasks'),
+      autonomyMode: z.enum(['supervised', 'gates_only', 'autopilot']).optional().describe('Defaults to supervised'),
+      gates: z.array(GateFieldsSchema).max(20).optional().describe('Checks every task must pass, e.g. { name: "Tests", command: "./native-tests.sh" }'),
+      autoGates: z.boolean().optional().describe('Set false to skip gate detection'),
     },
-    async ({ name, workingDir, tasks }) => {
+    async ({ name, workingDir, tasks, autonomyMode, gates, autoGates }) => {
       try {
         const pipeline = pipelineService.createPipeline({
           name,
           workingDir,
           tasks,
+          autonomyMode,
+          gates,
+          autoGates,
         });
         return { content: [{ type: 'text', text: JSON.stringify(pipeline, null, 2) }] };
       } catch (err) {
@@ -413,7 +426,7 @@ export function createMcpServer(): McpServer {
 
   server.tool(
     'update_pipeline',
-    'Update a pipeline\'s name, description, rules, working directory, or enabled agents',
+    'Update a pipeline\'s name, description, rules, working directory, enabled agents, or autonomy mode',
     {
       id: z.string().describe('Pipeline ID'),
       name: z.string().optional().describe('New pipeline name'),
@@ -421,6 +434,7 @@ export function createMcpServer(): McpServer {
       rules: z.string().optional().describe('Pipeline rules / instructions'),
       workingDir: z.string().trim().min(1).optional().describe('Working directory path'),
       enabledAgents: z.array(z.string()).optional().describe('List of enabled agent IDs'),
+      autonomyMode: z.enum(['supervised', 'gates_only', 'autopilot']).optional().describe('Set only when the user asks for a different level of autonomy'),
     },
     async ({ id, ...update }) => {
       try {
@@ -780,6 +794,78 @@ export function createMcpServer(): McpServer {
       try {
         const entry = upsertBlackboardEntry({ pipelineId, key, value, category, taskId, agentId });
         return { content: [{ type: 'text', text: JSON.stringify(entry, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'list_verification_gates',
+    'List the verification gates of a pipeline. An empty list means tasks complete unverified',
+    {
+      pipelineId: z.string().describe('Pipeline ID'),
+    },
+    async ({ pipelineId }) => {
+      try {
+        pipelineService.getPipeline(pipelineId);
+        return { content: [{ type: 'text', text: JSON.stringify(listPipelineGates(pipelineId), null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'add_verification_gate',
+    'Add a check that tasks must pass before they complete. A failed required gate sends the task back to its agent with the error output',
+    {
+      pipelineId: z.string().describe('Pipeline ID'),
+      taskId: z.string().optional().describe('Limit the gate to one task'),
+      ...GateFieldsSchema.shape,
+    },
+    async ({ pipelineId, taskId, ...gate }) => {
+      try {
+        const pipeline = pipelineService.getPipeline(pipelineId);
+        if (taskId && !pipeline.tasks.some((task) => task.id === taskId)) {
+          throw new Error(`Task ${taskId} is not in pipeline ${pipelineId}`);
+        }
+        const created = createVerificationGate({
+          ...gate, pipelineId, taskId, sortOrder: listPipelineGates(pipelineId).length,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(created, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'detect_verification_gates',
+    'Add typecheck, lint, test and build gates found in the project package.json. Existing gates are kept',
+    {
+      pipelineId: z.string().describe('Pipeline ID'),
+    },
+    async ({ pipelineId }) => {
+      try {
+        const added = addDetectedGates(pipelineId, pipelineService.getPipeline(pipelineId).workingDir);
+        return { content: [{ type: 'text', text: JSON.stringify({ added, gates: listPipelineGates(pipelineId) }, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'delete_verification_gate',
+    'Remove a verification gate',
+    {
+      gateId: z.string().describe('Gate ID'),
+    },
+    async ({ gateId }) => {
+      try {
+        if (!deleteVerificationGate(gateId)) throw new Error('Verification gate not found');
+        return { content: [{ type: 'text', text: JSON.stringify({ deleted: true }, null, 2) }] };
       } catch (err) {
         return { content: [{ type: 'text', text: `Error: ${(err as Error).message}` }], isError: true };
       }

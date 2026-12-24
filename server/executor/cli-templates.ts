@@ -117,6 +117,8 @@ export function buildCliArgs(
     attachmentFiles?: string[];
     additionalWorkspaceDirs?: string[];
     resumeSessionId?: string;
+    /** Withhold every tool that can change files. `container`: read-only mounts already enforce it. */
+    readOnly?: 'host' | 'container';
     /** Task timeout (ms) — used to align agy's own --print-timeout with the task budget */
     printTimeoutMs?: number;
   }
@@ -152,6 +154,21 @@ export function buildCliArgs(
     args.push(template.interactiveFlag);
   } else if (options.skipPermissions && template.skipPermissionFlag && !codexResumeHandled) {
     args.push(template.skipPermissionFlag);
+  }
+
+  if (options.readOnly) {
+    if (template.command === 'claude') {
+      // Project settings and MCP servers come from the workspace under review, so leave them out.
+      args.push('--tools', 'Read,Grep,Glob', '--strict-mcp-config', '--setting-sources', 'user');
+    } else if (template.command === 'codex') {
+      // AGENTS.md is part of the workspace under review and must not instruct the reviewer.
+      args.push('-c', 'project_doc_max_bytes=0', '--ephemeral');
+      // Codex cannot start its own sandbox inside the hardened container.
+      if (options.readOnly === 'host') args.push('--sandbox', 'read-only');
+      else args.push(template.skipPermissionFlag!);
+    } else if (template.command === 'agy') {
+      args.push('--sandbox');
+    }
   }
 
   const outputFormat = options.outputFormat ?? template.defaultOutputFormat;

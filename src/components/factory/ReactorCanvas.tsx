@@ -111,7 +111,7 @@ function getTaskStreamPalette(task: Task, isWaitingOnDeps: boolean): StreamPalet
         hex: '#10b981',
         rgb: [16, 185, 129],
         brightHex: '#6ee7b7',
-        statusPill: task.verificationStatus === 'passed' ? 'VERIFIED' : 'DONE',
+        statusPill: task.verificationStatus === 'passed' ? 'VERIFIED' : task.verificationStatus === 'none' ? 'UNVERIFIED' : 'DONE',
         badgeText: 'OK',
         thickness: 7.5,
         speed: 0.12,

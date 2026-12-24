@@ -34,7 +34,12 @@ export function getPipelineBudgetStatus(pipelineId: string): BudgetStatus {
     'SELECT COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS task_cost FROM tasks WHERE pipeline_id = ?',
   ).get(pipelineId) as { task_cost: number } | undefined;
 
-  const spentUsd = Math.max(spendRow?.run_cost ?? 0, taskRow?.task_cost ?? 0);
+  // AI review gates run outside execution_runs and record their own cost.
+  const gateRow = db.prepare(
+    'SELECT COALESCE(SUM(cost_usd), 0) AS gate_cost FROM gate_runs WHERE pipeline_id = ?',
+  ).get(pipelineId) as { gate_cost: number };
+
+  const spentUsd = Math.max(spendRow?.run_cost ?? 0, taskRow?.task_cost ?? 0) + gateRow.gate_cost;
   const capUsd = pipeline.budget_cap_usd ?? null;
 
   if (capUsd === null || capUsd <= 0) {

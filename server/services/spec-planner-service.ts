@@ -8,9 +8,17 @@ import { getProviderKey } from '../lib/provider-utils.js';
 import { serializeOverlappingTasks } from '../engine/scope-guard.js';
 import { parseCliOutput } from '../executor/output-parser.js';
 import { createExecutor } from '../executor/index.js';
-import { createVerificationGate, listPipelineGates, type GateType } from '../engine/verification-runner.js';
+import type { GateType } from '../engine/verification-runner.js';
 import { getBlueprint } from './blueprint-service.js';
+import {
+  addMissingGates,
+  detectRecommendedGatesFromSnapshot,
+  inspectWorkspaceSnapshot,
+  type PlannedGateProposal,
+} from './gate-detection-service.js';
 import { getPipeline } from './pipeline-service.js';
+
+export { detectRecommendedGatesFromSnapshot, inspectWorkspaceSnapshot };
 
 export interface ClarificationQuestion {
   id: string;
@@ -29,14 +37,6 @@ export interface PipelineContract {
   clarifications: ClarificationQuestion[];
   createdAt: string;
   frozenAt: string | null;
-}
-
-export interface WorkspaceSnapshot {
-  exists: boolean;
-  topLevelEntries: string[];
-  packageName: string | null;
-  scripts: Record<string, string>;
-  recentCommits: string[];
 }
 
 interface ContractRow {
@@ -78,51 +78,6 @@ function toContract(row: ContractRow): PipelineContract {
     createdAt: row.created_at,
     frozenAt: row.frozen_at ?? null,
   };
-}
-
-/** Inspect local repo files, package.json scripts, and recent git history so planners are repo-aware. */
-export function inspectWorkspaceSnapshot(workingDir: string): WorkspaceSnapshot {
-  if (!workingDir || !existsSync(workingDir)) {
-    return { exists: false, topLevelEntries: [], packageName: null, scripts: {}, recentCommits: [] };
-  }
-
-  let topLevelEntries: string[] = [];
-  try {
-    topLevelEntries = readdirSync(workingDir)
-      .filter((name) => !name.startsWith('.') && name !== 'node_modules')
-      .slice(0, 40);
-  } catch { /* ignore */ }
-
-  let packageName: string | null = null;
-  let scripts: Record<string, string> = {};
-  const pkgPath = join(workingDir, 'package.json');
-  if (existsSync(pkgPath)) {
-    try {
-      const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as {
-        name?: unknown;
-        scripts?: unknown;
-      };
-      if (typeof pkg.name === 'string') packageName = pkg.name;
-      if (pkg.scripts && typeof pkg.scripts === 'object') {
-        scripts = Object.fromEntries(
-          Object.entries(pkg.scripts as Record<string, unknown>)
-            .filter(([, v]) => typeof v === 'string')
-            .map(([k, v]) => [k, v as string]),
-        );
-      }
-    } catch { /* ignore */ }
-  }
-
-  let recentCommits: string[] = [];
-  try {
-    const out = execFileSync('git', ['log', '-n', '5', '--oneline'], {
-      cwd: workingDir,
-      stdio: 'pipe',
-    }).toString().trim();
-    if (out) recentCommits = out.split('\n').filter(Boolean);
-  } catch { /* not a git repo or no commits yet */ }
-
-  return { exists: true, topLevelEntries, packageName, scripts, recentCommits };
 }
 
 /** Generate up to 3 high-impact clarifying questions when an intent leaves key architectural choices open. */
@@ -416,14 +371,6 @@ export function synthesizeTasksFromBlueprint(pipelineId: string, intentOverride?
   };
 }
 
-export interface PlannedGateProposal {
-  name: string;
-  gateType: GateType;
-  command: string;
-  stageIndex: number | null;
-  required: boolean;
-}
-
 export interface PlannedTaskProposal {
   name: string;
   agentId: string;
@@ -449,51 +396,6 @@ const VALID_GATE_TYPES = new Set<GateType>([
   'http_health',
   'browser_qa',
 ]);
-
-/** Inspect package.json scripts to recommend concrete, runnable verification gates. */
-export function detectRecommendedGatesFromSnapshot(snapshot: WorkspaceSnapshot): PlannedGateProposal[] {
-  const proposals: PlannedGateProposal[] = [];
-  const scripts = snapshot.scripts;
-
-  if (scripts.typecheck) {
-    proposals.push({
-      name: 'TypeScript Check',
-      gateType: 'command',
-      command: 'npm run typecheck',
-      stageIndex: null,
-      required: true,
-    });
-  }
-  if (scripts.lint) {
-    proposals.push({
-      name: 'Lint Check',
-      gateType: 'command',
-      command: 'npm run lint',
-      stageIndex: null,
-      required: true,
-    });
-  }
-  if (scripts.test) {
-    proposals.push({
-      name: 'Automated Tests',
-      gateType: 'command',
-      command: 'npm test',
-      stageIndex: null,
-      required: true,
-    });
-  }
-  if (scripts.build) {
-    proposals.push({
-      name: 'Production Build',
-      gateType: 'command',
-      command: 'npm run build',
-      stageIndex: null,
-      required: true,
-    });
-  }
-
-  return proposals;
-}
 
 /** Extract and validate JSON output returned by the Architect planner LLM. */
 export function parseAutonomousPlanJson(raw: string): AutonomousPlanPayload {
@@ -596,28 +498,6 @@ export function parseAutonomousPlanJson(raw: string): AutonomousPlanPayload {
   }
 
   return { specMarkdown, acceptanceCriteria, clarifications, gates, tasks };
-}
-
-function addMissingGates(pipelineId: string, proposals: PlannedGateProposal[]): number {
-  const existing = listPipelineGates(pipelineId);
-  const existingKeys = new Set(existing.map((g) => `${g.gateType}::${g.command.trim().toLowerCase()}`));
-  let added = 0;
-  for (const prop of proposals) {
-    const key = `${prop.gateType}::${prop.command.trim().toLowerCase()}`;
-    if (existingKeys.has(key)) continue;
-    createVerificationGate({
-      pipelineId,
-      name: prop.name,
-      gateType: prop.gateType,
-      command: prop.command,
-      stageIndex: prop.stageIndex,
-      required: prop.required,
-      sortOrder: existing.length + added,
-    });
-    existingKeys.add(key);
-    added++;
-  }
-  return added;
 }
 
 /**

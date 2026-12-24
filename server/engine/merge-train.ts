@@ -263,13 +263,8 @@ function runStageMergeTrainLocked(pipelineId: string, stage?: number): MergeTrai
   }
 }
 
-/**
- * Push the pipeline's integration branch and open a GitHub Pull Request via `gh` CLI.
- */
-export function createDeliveryPullRequest(
-  pipelineId: string,
-  options?: { title?: string; body?: string; draft?: boolean },
-): { ok: true; prUrl: string; branch: string } {
+/** Find the integration branch a delivery PR is opened from. */
+export function resolveDeliveryBranch(pipelineId: string) {
   const db = getDb();
   const pipeline = db.prepare(
     'SELECT id, name, description, working_dir, git_branch, integration_branch FROM pipelines WHERE id = ?',
@@ -297,11 +292,36 @@ export function createDeliveryPullRequest(
     throw new AppError(400, `Integration branch '${branch}' does not exist yet. Run the merge train first.`);
   }
 
+  return { pipeline, gitRoot, branch, baseBranch };
+}
+
+/**
+ * Push the pipeline's integration branch and open a GitHub Pull Request via `gh` CLI.
+ * If the branch already has an open PR, the push updates it and that PR is returned.
+ */
+export function createDeliveryPullRequest(
+  pipelineId: string,
+  options?: { title?: string; body?: string; draft?: boolean },
+): { ok: true; prUrl: string; branch: string; created: boolean } {
+  const db = getDb();
+  const { pipeline, gitRoot, branch, baseBranch } = resolveDeliveryBranch(pipelineId);
+
   try {
     execFileSync('git', ['push', '-u', 'origin', '--', `refs/heads/${branch}`], { cwd: gitRoot, stdio: 'pipe' });
   } catch (err) {
     throw new AppError(400, `Failed to push ${branch} to origin: ${(err as Error).message}`);
   }
+
+  try {
+    const existing = execFileSync(
+      'gh',
+      ['pr', 'list', '--head', branch, '--base', baseBranch, '--state', 'open',
+        // --head matches the branch name only, so a fork's PR can show up here too.
+        '--json', 'url,isCrossRepository', '--jq', 'map(select(.isCrossRepository | not))[0].url // ""'],
+      { cwd: gitRoot, stdio: 'pipe' },
+    ).toString().trim();
+    if (existing) return { ok: true, prUrl: existing, branch, created: false };
+  } catch { /* `gh pr create` below reports what is wrong */ }
 
   const title = options?.title?.trim() || `feat(factory): ${pipeline.name}`;
   const body = options?.body?.trim() || `Automated delivery from AgentFlow 2.0.\n\n${pipeline.description || ''}`;
@@ -312,7 +332,7 @@ export function createDeliveryPullRequest(
     const out = execFileSync('gh', args, { cwd: gitRoot, stdio: 'pipe' }).toString().trim();
     db.prepare('INSERT INTO logs (pipeline_id, time, type, msg) VALUES (?, ?, ?, ?)')
       .run(pipelineId, logTimestamp(), 'success', `Delivery PR created: ${out}`);
-    return { ok: true, prUrl: out, branch };
+    return { ok: true, prUrl: out, branch, created: true };
   } catch (err) {
     throw new AppError(400, `GitHub PR creation failed (ensure 'gh' CLI is installed and authenticated): ${(err as Error).message}`);
   }

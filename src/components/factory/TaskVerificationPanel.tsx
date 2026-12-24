@@ -135,7 +135,9 @@ export function TaskVerificationPanel({ task }: TaskVerificationPanelProps) {
 
       {runs.length === 0 ? (
         <p className="font-mono text-[11px] text-zinc-500">
-          No verification gate runs recorded yet for this task.
+          {task.status === 'completed' && task.verificationStatus === 'none'
+            ? 'Unverified: this task completed without any gate checking it. Add gates in the factory view.'
+            : 'No verification gate runs recorded yet for this task.'}
         </p>
       ) : (
         <div className="space-y-2">
@@ -157,9 +159,15 @@ export function TaskVerificationPanel({ task }: TaskVerificationPanelProps) {
                   {run.status} ({run.durationMs}ms)
                 </span>
               </div>
-              {(run.stderr || run.stdout) && run.status !== 'passed' && (
-                <pre className="mt-1.5 max-h-28 overflow-auto rounded bg-black/60 p-2 text-[10px] text-rose-200">
-                  {(run.stderr || run.stdout).slice(0, 1200)}
+              {(run.stderr || run.stdout) && (run.status !== 'passed' || run.gateType === 'ai_review') && (
+                <pre
+                  className={cn(
+                    'mt-1.5 max-h-28 overflow-auto rounded bg-black/60 p-2 text-[10px]',
+                    run.gateType === 'ai_review' && 'max-h-64 whitespace-pre-wrap',
+                    run.status === 'passed' ? 'text-zinc-300' : 'text-rose-200',
+                  )}
+                >
+                  {(run.stderr || run.stdout).slice(0, run.gateType === 'ai_review' ? 3500 : 1200)}
                 </pre>
               )}
             </div>

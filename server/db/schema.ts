@@ -1235,6 +1235,12 @@ export function createTables(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_eval_runs_created ON eval_runs(created_at DESC);
   `);
 
+  // AI review gates: the reviewer's model and spend, and the commit each cycle started from
+  addColumnSafe('ALTER TABLE gate_runs ADD COLUMN model_used TEXT');
+  addColumnSafe('ALTER TABLE gate_runs ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe('ALTER TABLE gate_runs ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0');
+  addColumnSafe('ALTER TABLE task_cycles ADD COLUMN base_sha TEXT');
+
   if (!db.prepare("SELECT 1 FROM pragma_table_info('durable_queue') WHERE name = 'docker_wait_run_id'").get()) {
     db.exec('ALTER TABLE durable_queue ADD COLUMN docker_wait_run_id TEXT');
   }

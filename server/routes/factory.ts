@@ -20,6 +20,7 @@ import {
   synthesizeTasksFromBlueprint,
 } from '../services/spec-planner-service.js';
 import { startPipeline } from '../engine/pipeline-runner.js';
+import { deliverPullRequestWithVideo } from '../engine/delivery-video.js';
 import { createDeliveryPullRequest, runStageMergeTrain } from '../engine/merge-train.js';
 import {
   handleDirectorDirective,
@@ -80,12 +81,15 @@ const CreateBlueprintSchema = z.object({
     enabledAgents: z.array(z.string()),
     defaultGates: z.array(z.object({
       name: z.string().min(1),
-      gateType: z.enum(['command', 'git_clean_commit', 'artifact_exists', 'http_health', 'browser_qa']),
+      gateType: z.enum(['command', 'git_clean_commit', 'artifact_exists', 'http_health', 'browser_qa', 'ai_review']),
       command: z.string().default(''),
       stageIndex: z.number().int().min(0).nullable().default(null),
       required: z.boolean().default(true),
       timeoutMs: z.number().int().positive().default(120_000),
-    })).default([]),
+    }).refine(
+      (gate) => gate.command.trim() || !['command', 'artifact_exists'].includes(gate.gateType),
+      { path: ['command'], message: 'This gate type needs a command or file path' },
+    )).default([]),
     defaultRules: z.string().default(''),
     previewCommand: z.string().optional(),
     taskTemplates: z.array(z.object({
@@ -165,7 +169,8 @@ const DeliverPrSchema = z.object({
   title: z.string().max(300).optional(),
   body: z.string().max(50_000).optional(),
   draft: z.boolean().optional(),
-}).optional().default({});
+  includeVideo: z.boolean().default(false),
+}).optional().default({ includeVideo: false });
 
 const DirectiveSchema = z.object({
   directive: z.string().trim().min(1).max(10_000),
@@ -284,10 +289,14 @@ router.post('/factory/:pid/merge-train', validate(MergeTrainSchema), (req, res) 
   res.json(runStageMergeTrain(pid, body.stage));
 });
 
-router.post('/factory/:pid/deliver', validate(DeliverPrSchema), (req, res) => {
-  const pid = getParam(req.params.pid);
-  const body = req.body as z.infer<typeof DeliverPrSchema>;
-  res.json(createDeliveryPullRequest(pid, body));
+router.post('/factory/:pid/deliver', validate(DeliverPrSchema), async (req, res, next) => {
+  try {
+    const pid = getParam(req.params.pid);
+    const { includeVideo, ...options } = req.body as z.infer<typeof DeliverPrSchema>;
+    res.json(includeVideo ? await deliverPullRequestWithVideo(pid, options) : createDeliveryPullRequest(pid, options));
+  } catch (err) {
+    next(err);
+  }
 });
 
 // ─── Director Live Directives & Shared Blackboard ───

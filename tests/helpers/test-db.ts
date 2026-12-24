@@ -210,6 +210,7 @@ const SCHEMA = `
     started_by TEXT,
     restart_reason TEXT,
     summary TEXT NOT NULL DEFAULT '',
+    base_sha TEXT,
     UNIQUE(task_id, cycle_number)
   );
 
@@ -342,7 +343,10 @@ const SCHEMA = `
     stdout TEXT NOT NULL DEFAULT '',
     stderr TEXT NOT NULL DEFAULT '',
     duration_ms INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    model_used TEXT,
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS blueprints (

@@ -8,6 +8,9 @@ import { createTestDb } from './helpers/test-db.js';
 
 let testDb: Database.Database;
 
+// These tests cover the HTTP fallback, whether or not Playwright is installed here.
+vi.mock('playwright', () => ({ chromium: undefined }));
+
 vi.mock('../server/db/connection.js', () => ({
   getDb: () => testDb,
   closeDb: () => {},

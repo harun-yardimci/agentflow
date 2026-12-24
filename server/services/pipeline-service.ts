@@ -1,3 +1,5 @@
+import { createVerificationGate, type GateType } from '../engine/verification-runner.js';
+import { addDefaultReviewGate, addDetectedGates, isAutoGatesEnabled } from './gate-detection-service.js';
 import { getPipelineBudgetStatus } from '../engine/budget-guard.js';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
@@ -325,6 +327,9 @@ export function createPipeline(data: {
   blueprintId?: string | null;
   stages?: { name: string; sortOrder: number; color?: string; maxParallel?: number }[];
   tasks?: { name: string; agentId: string; model: string; approval: string; stage: number; dependsOn: string[]; input: string }[];
+  /** Detect test, lint and build gates from the project. Defaults to the `auto_verification_gates` setting. */
+  autoGates?: boolean;
+  gates?: { name: string; gateType: GateType; command?: string; stageIndex?: number | null; required?: boolean; timeoutMs?: number }[];
 }) {
   const db = getDb();
   const workingDir = requireWorkingDir(data.workingDir);
@@ -422,6 +427,20 @@ export function createPipeline(data: {
           // Since tasks are in order and each depends on previous, index i depends on i-1
           // Skip unresolvable refs silently
         }
+      }
+    }
+
+    // Inside the transaction: a rejected gate command must not leave a pipeline without its gates.
+    (data.gates ?? []).forEach((gate, sortOrder) => {
+      createVerificationGate({ ...gate, pipelineId: id, sortOrder });
+    });
+    if (data.autoGates ?? isAutoGatesEnabled()) {
+      const added = addDetectedGates(id, workingDir);
+      if (added > 0) {
+        insertLog.run(id, logTimestamp(), 'info', `Added ${added} verification gate(s) detected from package.json`);
+      }
+      if (addDefaultReviewGate(id, data.autonomyMode ?? 'supervised')) {
+        insertLog.run(id, logTimestamp(), 'info', 'Added an AI review gate: a second model must approve each task');
       }
     }
   });

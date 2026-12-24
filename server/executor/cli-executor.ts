@@ -50,7 +50,7 @@ export class CLIExecutor implements BaseExecutor {
     const db = getDb();
     const setting = db.prepare("SELECT value FROM settings WHERE key = 'cli_skip_permissions'").get() as { value: string } | undefined;
     const configuredSkipPermissions = setting?.value !== 'false';
-    const skipPermissions = input.forceSkipPermissions ?? configuredSkipPermissions;
+    const skipPermissions = input.readOnly ? false : input.forceSkipPermissions ?? configuredSkipPermissions;
     const streamStderr = input.env?.AGENTFLOW_STREAM_STDERR === '1';
 
     // Interactive mode: only for Claude with the flag available
@@ -79,7 +79,7 @@ export class CLIExecutor implements BaseExecutor {
       if (!sbx.agentImageReady) throw new Error(`Agent sandbox image "${sbx.agentImage}" missing. Run npm run sandbox:build.`);
     }
 
-    const additionalWorkspaceDirs = useAgentSandbox ? [] : getAdditionalWorkspaceDirs(input.workingDir);
+    const additionalWorkspaceDirs = useAgentSandbox || input.readOnly ? [] : getAdditionalWorkspaceDirs(input.workingDir);
 
     const args = buildCliArgs(template, input.prompt, {
       skipPermissions: isInteractive ? false : skipPermissions,
@@ -93,6 +93,7 @@ export class CLIExecutor implements BaseExecutor {
       attachmentFiles,
       additionalWorkspaceDirs,
       resumeSessionId: input.resumeSessionId,
+      readOnly: input.readOnly ? (useAgentSandbox ? 'container' : 'host') : undefined,
       printTimeoutMs: isInteractive ? undefined : input.timeoutMs,
     });
 
@@ -134,6 +135,7 @@ export class CLIExecutor implements BaseExecutor {
         interactiveStdin: isInteractive || template.useStdin,
         claudeLoginStdin: claudeAuth === 'keychain',
         containerName,
+        readOnlyWorkspace: input.readOnly,
       });
       spawnCommand = 'docker';
       spawnArgs = containerArgs;

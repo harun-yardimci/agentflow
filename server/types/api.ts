@@ -43,6 +43,16 @@ const SafeGitBranchSchema = z
     'Invalid git branch name',
   );
 
+export const GateFieldsSchema = z.object({
+  stageIndex: z.number().int().min(0).nullable().optional(),
+  name: z.string().min(1).max(120),
+  gateType: z.enum(['command', 'git_clean_commit', 'artifact_exists', 'http_health', 'browser_qa', 'ai_review']).default('command'),
+  command: z.string().max(2000).default(''),
+  required: z.boolean().default(true),
+  /** Defaults to 2 minutes, or 15 for ai_review. */
+  timeoutMs: z.number().int().positive().max(1_800_000).optional(),
+});
+
 export const CreatePipelineSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(PIPELINE_DESCRIPTION_MAX).default(''),
@@ -63,6 +73,8 @@ export const CreatePipelineSchema = z.object({
     dependsOn: z.array(z.string()),
     input: z.string().default(''),
   })).optional(),
+  autoGates: z.boolean().optional(),
+  gates: z.array(GateFieldsSchema).max(20).optional(),
 });
 
 const PipelineStatusEnum = z.enum([

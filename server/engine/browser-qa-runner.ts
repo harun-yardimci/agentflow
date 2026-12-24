@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { getDb } from '../db/connection.js';
 import { AppError } from '../middleware/error-handler.js';
@@ -47,6 +47,10 @@ interface ArtifactRow {
   meta_json: string;
   created_at: string;
 }
+
+const VIDEO_SLOW_MO_MS = 350;
+const VIDEO_HOLD_MS = 1_500;
+export const VIDEO_FILE_NAME = 'test-video.webm';
 
 const LOCAL_QA_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -174,7 +178,10 @@ interface PlaywrightRouteLike {
 }
 
 interface PlaywrightBrowserLike {
-  newPage: (opts?: { viewport?: { width: number; height: number } }) => Promise<PlaywrightPageLike>;
+  newPage: (opts?: {
+    viewport?: { width: number; height: number };
+    recordVideo?: { dir: string; size?: { width: number; height: number } };
+  }) => Promise<PlaywrightPageLike>;
   close: () => Promise<void>;
 }
 
@@ -192,6 +199,8 @@ interface PlaywrightPageLike {
   getByRole?: (role: string, opts?: { name?: string | RegExp }) => InteractiveLocatorLike;
   getByText?: (text: string, opts?: { exact?: boolean }) => InteractiveLocatorLike;
   waitForTimeout?: (ms: number) => Promise<void>;
+  close?: () => Promise<void>;
+  video?: () => { path: () => Promise<string> } | null;
 }
 
 export function isLoopbackUrl(urlStr: string): boolean {
@@ -242,7 +251,7 @@ export async function fetchLoopbackSafely(
 
 interface PlaywrightModuleLike {
   chromium?: {
-    launch: (opts?: { headless?: boolean }) => Promise<PlaywrightBrowserLike>;
+    launch: (opts?: { headless?: boolean; slowMo?: number }) => Promise<PlaywrightBrowserLike>;
     executablePath?: () => string;
   };
 }
@@ -318,6 +327,11 @@ export async function runBrowserQaGate(options: {
   expectedTerms?: string[];
   requireExpectedTerms?: boolean;
   flowSteps?: E2eFlowStep[];
+  /** Where to write the screenshot and video. Defaults to the pipeline's artifact directory. */
+  artifactDir?: string;
+  /** Record the page to `VIDEO_FILE_NAME` in `artifactDir`, then show `tourUrls` in the same video. */
+  recordVideo?: boolean;
+  tourUrls?: string[];
 }): Promise<BrowserQaOutcome> {
   const start = Date.now();
   const trimmed = options.urlSpec.trim();
@@ -358,9 +372,17 @@ export async function runBrowserQaGate(options: {
   const pw = await tryLoadPlaywright();
   if (pw?.chromium) {
     let browser: PlaywrightBrowserLike | null = null;
+    let page: PlaywrightPageLike | null = null;
+    const outDir = options.artifactDir
+      ?? join(getGateArtifactsBaseDir(), options.pipelineId.replace(/[^a-zA-Z0-9_-]/g, '_'));
+    const viewport = { width: 1280, height: 800 };
     try {
-      browser = await pw.chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      // Slowed down while recording, or a whole flow flashes by in under a second.
+      browser = await pw.chromium.launch({ headless: true, slowMo: options.recordVideo ? VIDEO_SLOW_MO_MS : 0 });
+      page = await browser.newPage({
+        viewport,
+        ...(options.recordVideo ? { recordVideo: { dir: outDir, size: viewport } } : {}),
+      });
 
       // Enforce loopback-only network access for redirects and subresources inside Playwright:
       //  - Non-loopback subresources (CDN fonts/analytics) receive 204 so they don't pollute console errors
@@ -469,10 +491,11 @@ export async function runBrowserQaGate(options: {
           };
         }).document;
         const bodyText = (doc?.body?.innerText ?? '').trim();
+        const hasErrorOverlay = (doc?.querySelectorAll?.('vite-error-overlay, #__vite_error_overlay')?.length ?? 0) > 0;
         const textLen = bodyText.length;
         const overflowPx = (doc?.body?.scrollWidth ?? 0) - (doc?.documentElement?.clientWidth ?? 0);
         const interactiveCount = doc?.querySelectorAll?.('button, a[href], input, select, textarea')?.length ?? 0;
-        return { textLen, overflowPx, interactiveCount, bodySample: bodyText.slice(0, 20_000) };
+        return { textLen, overflowPx, interactiveCount, hasErrorOverlay, bodySample: bodyText.slice(0, 20_000) };
       });
 
       // Execute interactive E2E user journey steps (click/fill/assert) before taking the final screenshot
@@ -499,7 +522,6 @@ export async function runBrowserQaGate(options: {
         }
       }
 
-      const outDir = join(getGateArtifactsBaseDir(), options.pipelineId.replace(/[^a-zA-Z0-9_-]/g, '_'));
       mkdirSync(outDir, { recursive: true });
       const screenshotPath = join(outDir, `qa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`);
       await page.screenshot({ path: screenshotPath, fullPage: false });
@@ -514,6 +536,10 @@ export async function runBrowserQaGate(options: {
       if (pageErrors.length > 0) problems.push(`${pageErrors.length} uncaught exception(s): ${pageErrors[0]}`);
       if (consoleErrors.length > 0) problems.push(`${consoleErrors.length} console error(s): ${consoleErrors[0]}`);
       if (failedRequests.length > 0) problems.push(`${failedRequests.length} failed request(s): ${failedRequests[0]}`);
+      if (domCheck.hasErrorOverlay) problems.push('The dev server shows a build error overlay');
+      const crashText = ['Application error: a client-side exception', 'Unhandled Runtime Error']
+        .find((text) => domCheck.bodySample.includes(text));
+      if (crashText) problems.push(`The page shows "${crashText}"`);
       if (domCheck.textLen === 0) problems.push('Rendered page body has no visible text (possible blank screen)');
       if (options.requireExpectedTerms && missingTerms.length > 0) {
         problems.push(`Missing SPEC acceptance content: ${missingTerms.map((t) => `"${t}"`).join(', ')}`);
@@ -543,6 +569,15 @@ export async function runBrowserQaGate(options: {
             }
           : undefined,
       };
+
+      if (options.recordVideo) {
+        // The result is settled by now, and toured routes get their own check, so ignore errors here.
+        await page.waitForTimeout?.(VIDEO_HOLD_MS);
+        for (const url of options.tourUrls ?? []) {
+          await page.goto(url, { waitUntil: 'networkidle', timeout: 8_000 }).catch(() => null);
+          await page.waitForTimeout?.(VIDEO_HOLD_MS);
+        }
+      }
 
       if (problems.length > 0) {
         return {
@@ -574,6 +609,13 @@ export async function runBrowserQaGate(options: {
         durationMs: Date.now() - start,
       };
     } finally {
+      // Closing the page finishes writing the video.
+      await page?.close?.().catch(() => { /* ignore */ });
+      if (options.recordVideo) {
+        // Popups are recorded to files of their own, so name the main page's video.
+        const recorded = await page?.video?.()?.path().catch(() => null);
+        if (recorded && existsSync(recorded)) renameSync(recorded, join(outDir, VIDEO_FILE_NAME));
+      }
       if (browser) {
         await browser.close().catch(() => { /* ignore */ });
       }
