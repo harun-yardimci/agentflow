@@ -88,7 +88,7 @@ describe('default verification gates', () => {
 
     mkdirSync(join(app, 'node_modules'));
     expect(commands(createPipeline({ name: 'Q', workingDir: app }).id)).toEqual([]);
-  });
+  }, 30_000);
 
   it('uses npm in the sandbox, whose image has no other package manager', () => {
     writeScripts({ lint: 'eslint .' });

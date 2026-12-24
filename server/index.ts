@@ -22,6 +22,7 @@ import { recoverOrphans, setupCascadeListener, startPipeline } from './engine/pi
 import { setupSupervisorListener } from './engine/director-service.js';
 import { startCleanupScheduler, stopCleanupScheduler } from './engine/cleanup-service.js';
 import { startRateLimitResumer, stopRateLimitResumer } from './engine/rate-limit-resumer.js';
+import { setupDeployments } from './engine/deployer.js';
 import { startDeliveryWatcher, stopDeliveryWatcher } from './engine/delivery-watcher.js';
 import { startRoutineScheduler, stopRoutineScheduler } from './engine/routine-scheduler.js';
 import {
@@ -122,6 +123,7 @@ await recoverOrphans();
 startCleanupScheduler();
 startWorktreeCleanupScheduler();
 startRateLimitResumer();
+setupDeployments();
 startDeliveryWatcher();
 startRoutineScheduler();
 startDurableQueueHeartbeat(() => workerPool.getRunningTaskIds(), (pid) => startPipeline(pid));

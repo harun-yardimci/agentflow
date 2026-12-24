@@ -1257,6 +1257,28 @@ export function createTables(db: Database.Database): void {
       merge_requested_sha TEXT,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS deploy_configs (
+      pipeline_id TEXT PRIMARY KEY REFERENCES pipelines(id) ON DELETE CASCADE,
+      command TEXT NOT NULL,
+      health_url TEXT NOT NULL,
+      health_text TEXT NOT NULL DEFAULT '',
+      auto_deploy INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS deployments (
+      id TEXT PRIMARY KEY,
+      pipeline_id TEXT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+      repo_root TEXT NOT NULL,
+      health_url TEXT NOT NULL,
+      commit_sha TEXT,
+      trigger_type TEXT NOT NULL,
+      status TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      output TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_deployments_pipeline ON deployments(pipeline_id, created_at);
   `);
 
   if (!db.prepare("SELECT 1 FROM pragma_table_info('durable_queue') WHERE name = 'docker_wait_run_id'").get()) {

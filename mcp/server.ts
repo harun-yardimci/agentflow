@@ -1152,7 +1152,7 @@ export function createMcpServer(): McpServer {
   );
 
   // The server watches the PR and starts fix tasks, so these need it running.
-  const callDeliveryApi = async (pipelineId: string, path: 'deliver' | 'delivery', method = 'GET', body?: unknown) => {
+  const callDeliveryApi = async (pipelineId: string, path: 'deliver' | 'delivery' | 'deployments', method = 'GET', body?: unknown) => {
     try {
       const res = await fetch(`${API_BASE}/factory/${encodeURIComponent(pipelineId)}/${path}`, {
         method,
@@ -1198,6 +1198,14 @@ export function createMcpServer(): McpServer {
       followUp: z.enum(['none', 'fix', 'merge']).describe(followUpDescription),
     },
     ({ pipelineId, followUp }) => callDeliveryApi(pipelineId, 'delivery', 'PUT', { followUp }),
+  );
+
+  // Reading only: deploying, and what a deployment runs, stay with the user in the app.
+  server.tool(
+    'list_deployments',
+    'List the latest deployments of a pipeline with their result, output and deploy settings',
+    { pipelineId: z.string().describe('Pipeline / Factory ID') },
+    ({ pipelineId }) => callDeliveryApi(pipelineId, 'deployments'),
   );
 
   server.tool(

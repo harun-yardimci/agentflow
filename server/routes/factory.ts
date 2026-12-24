@@ -21,6 +21,7 @@ import {
 } from '../services/spec-planner-service.js';
 import { startPipeline } from '../engine/pipeline-runner.js';
 import { deliverPullRequestWithVideo } from '../engine/delivery-video.js';
+import { getDeployConfig, listDeployments, saveDeployConfig, startDeployment } from '../engine/deployer.js';
 import { FOLLOW_UPS, getDeliveryWatch, setDeliveryFollowUp, trackDelivery } from '../engine/delivery-watcher.js';
 import { createDeliveryPullRequest, runStageMergeTrain } from '../engine/merge-train.js';
 import {
@@ -176,6 +177,13 @@ const DeliverPrSchema = z.object({
 
 const DeliveryFollowUpSchema = z.object({ followUp: z.enum(FOLLOW_UPS) });
 
+const DeployConfigSchema = z.object({
+  command: z.string().trim().min(1).max(2_000),
+  healthUrl: z.url({ protocol: /^https?$/ }).max(2_000),
+  healthText: z.string().trim().max(300).default(''),
+  autoDeploy: z.boolean().default(false),
+});
+
 const DirectiveSchema = z.object({
   directive: z.string().trim().min(1).max(10_000),
   autoStart: z.boolean().optional(),
@@ -311,6 +319,19 @@ router.get('/factory/:pid/delivery', (req, res) => {
 router.put('/factory/:pid/delivery', validate(DeliveryFollowUpSchema), (req, res) => {
   const { followUp } = req.body as z.infer<typeof DeliveryFollowUpSchema>;
   res.json(setDeliveryFollowUp(getParam(req.params.pid), followUp));
+});
+
+router.get('/factory/:pid/deployments', (req, res) => {
+  const pid = getParam(req.params.pid);
+  res.json({ config: getDeployConfig(pid), deployments: listDeployments(pid) });
+});
+
+router.put('/factory/:pid/deploy-config', validate(DeployConfigSchema), (req, res) => {
+  res.json(saveDeployConfig(getParam(req.params.pid), req.body as z.infer<typeof DeployConfigSchema>));
+});
+
+router.post('/factory/:pid/deployments', (req, res) => {
+  res.status(202).json(startDeployment(getParam(req.params.pid)).deployment);
 });
 
 // ─── Director Live Directives & Shared Blackboard ───
