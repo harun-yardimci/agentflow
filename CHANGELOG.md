@@ -36,6 +36,8 @@ and AgentFlow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Browser QA with Playwright now fails when the page shows a build error overlay
+  or a crash screen. Only the check without Playwright caught this before.
 - Browser QA no longer fails a working app because field names and typed values
   quoted in an interactive acceptance criterion are not visible page text.
 - Command and artifact gates without a command or path are rejected. They

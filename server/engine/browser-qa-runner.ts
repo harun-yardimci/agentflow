@@ -489,10 +489,11 @@ export async function runBrowserQaGate(options: {
           };
         }).document;
         const bodyText = (doc?.body?.innerText ?? '').trim();
+        const hasErrorOverlay = (doc?.querySelectorAll?.('vite-error-overlay, #__vite_error_overlay')?.length ?? 0) > 0;
         const textLen = bodyText.length;
         const overflowPx = (doc?.body?.scrollWidth ?? 0) - (doc?.documentElement?.clientWidth ?? 0);
         const interactiveCount = doc?.querySelectorAll?.('button, a[href], input, select, textarea')?.length ?? 0;
-        return { textLen, overflowPx, interactiveCount, bodySample: bodyText.slice(0, 20_000) };
+        return { textLen, overflowPx, interactiveCount, hasErrorOverlay, bodySample: bodyText.slice(0, 20_000) };
       });
 
       // Execute interactive E2E user journey steps (click/fill/assert) before taking the final screenshot
@@ -533,6 +534,10 @@ export async function runBrowserQaGate(options: {
       if (pageErrors.length > 0) problems.push(`${pageErrors.length} uncaught exception(s): ${pageErrors[0]}`);
       if (consoleErrors.length > 0) problems.push(`${consoleErrors.length} console error(s): ${consoleErrors[0]}`);
       if (failedRequests.length > 0) problems.push(`${failedRequests.length} failed request(s): ${failedRequests[0]}`);
+      if (domCheck.hasErrorOverlay) problems.push('The dev server shows a build error overlay');
+      const crashText = ['Application error: a client-side exception', 'Unhandled Runtime Error']
+        .find((text) => domCheck.bodySample.includes(text));
+      if (crashText) problems.push(`The page shows "${crashText}"`);
       if (domCheck.textLen === 0) problems.push('Rendered page body has no visible text (possible blank screen)');
       if (options.requireExpectedTerms && missingTerms.length > 0) {
         problems.push(`Missing SPEC acceptance content: ${missingTerms.map((t) => `"${t}"`).join(', ')}`);
