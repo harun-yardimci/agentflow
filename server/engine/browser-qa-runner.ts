@@ -48,6 +48,9 @@ interface ArtifactRow {
   created_at: string;
 }
 
+const VIDEO_SLOW_MO_MS = 350;
+const VIDEO_HOLD_MS = 1_500;
+
 const LOCAL_QA_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 export function getGateArtifactsBaseDir(): string {
@@ -174,7 +177,10 @@ interface PlaywrightRouteLike {
 }
 
 interface PlaywrightBrowserLike {
-  newPage: (opts?: { viewport?: { width: number; height: number } }) => Promise<PlaywrightPageLike>;
+  newPage: (opts?: {
+    viewport?: { width: number; height: number };
+    recordVideo?: { dir: string; size?: { width: number; height: number } };
+  }) => Promise<PlaywrightPageLike>;
   close: () => Promise<void>;
 }
 
@@ -192,6 +198,7 @@ interface PlaywrightPageLike {
   getByRole?: (role: string, opts?: { name?: string | RegExp }) => InteractiveLocatorLike;
   getByText?: (text: string, opts?: { exact?: boolean }) => InteractiveLocatorLike;
   waitForTimeout?: (ms: number) => Promise<void>;
+  close?: () => Promise<void>;
 }
 
 export function isLoopbackUrl(urlStr: string): boolean {
@@ -242,7 +249,7 @@ export async function fetchLoopbackSafely(
 
 interface PlaywrightModuleLike {
   chromium?: {
-    launch: (opts?: { headless?: boolean }) => Promise<PlaywrightBrowserLike>;
+    launch: (opts?: { headless?: boolean; slowMo?: number }) => Promise<PlaywrightBrowserLike>;
     executablePath?: () => string;
   };
 }
@@ -318,6 +325,11 @@ export async function runBrowserQaGate(options: {
   expectedTerms?: string[];
   requireExpectedTerms?: boolean;
   flowSteps?: E2eFlowStep[];
+  /** Where to write the screenshot and video. Defaults to the pipeline's artifact directory. */
+  artifactDir?: string;
+  /** Record the page to a .webm file in `artifactDir`, then show `tourUrls` in the same video. */
+  recordVideo?: boolean;
+  tourUrls?: string[];
 }): Promise<BrowserQaOutcome> {
   const start = Date.now();
   const trimmed = options.urlSpec.trim();
@@ -358,9 +370,17 @@ export async function runBrowserQaGate(options: {
   const pw = await tryLoadPlaywright();
   if (pw?.chromium) {
     let browser: PlaywrightBrowserLike | null = null;
+    let page: PlaywrightPageLike | null = null;
+    const outDir = options.artifactDir
+      ?? join(getGateArtifactsBaseDir(), options.pipelineId.replace(/[^a-zA-Z0-9_-]/g, '_'));
+    const viewport = { width: 1280, height: 800 };
     try {
-      browser = await pw.chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      // Slowed down while recording, or a whole flow flashes by in under a second.
+      browser = await pw.chromium.launch({ headless: true, slowMo: options.recordVideo ? VIDEO_SLOW_MO_MS : 0 });
+      page = await browser.newPage({
+        viewport,
+        ...(options.recordVideo ? { recordVideo: { dir: outDir, size: viewport } } : {}),
+      });
 
       // Enforce loopback-only network access for redirects and subresources inside Playwright:
       //  - Non-loopback subresources (CDN fonts/analytics) receive 204 so they don't pollute console errors
@@ -499,7 +519,6 @@ export async function runBrowserQaGate(options: {
         }
       }
 
-      const outDir = join(getGateArtifactsBaseDir(), options.pipelineId.replace(/[^a-zA-Z0-9_-]/g, '_'));
       mkdirSync(outDir, { recursive: true });
       const screenshotPath = join(outDir, `qa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`);
       await page.screenshot({ path: screenshotPath, fullPage: false });
@@ -544,6 +563,15 @@ export async function runBrowserQaGate(options: {
           : undefined,
       };
 
+      if (options.recordVideo) {
+        // The result is settled by now, and toured routes get their own check, so ignore errors here.
+        await page.waitForTimeout?.(VIDEO_HOLD_MS);
+        for (const url of options.tourUrls ?? []) {
+          await page.goto(url, { waitUntil: 'networkidle', timeout: 8_000 }).catch(() => null);
+          await page.waitForTimeout?.(VIDEO_HOLD_MS);
+        }
+      }
+
       if (problems.length > 0) {
         return {
           status: 'failed',
@@ -574,6 +602,8 @@ export async function runBrowserQaGate(options: {
         durationMs: Date.now() - start,
       };
     } finally {
+      // Closing the page finishes writing the video.
+      await page?.close?.().catch(() => { /* ignore */ });
       if (browser) {
         await browser.close().catch(() => { /* ignore */ });
       }

@@ -263,6 +263,9 @@ export async function runWorktreeE2eQa(options: {
   commandSpec: string;
   timeoutMs: number;
   customServerPlan?: EphemeralServerPlan;
+  artifactDir?: string;
+  /** Record the user flow and a tour of the checked routes as one video in `artifactDir`. */
+  recordVideo?: boolean;
 }): Promise<BrowserQaOutcome> {
   const start = Date.now();
   const port = await allocateFreeLoopbackPort();
@@ -368,6 +371,10 @@ export async function runWorktreeE2eQa(options: {
         requireExpectedTerms: false,
         // Run interactive user journey once on the initial entry route
         flowSteps: idx === 0 && interactiveFlowSteps.length > 0 ? interactiveFlowSteps : undefined,
+        artifactDir: options.artifactDir,
+        ...(options.recordVideo && idx === 0
+          ? { recordVideo: true, tourUrls: plan.routes.slice(1).map((r) => `${baseUrl}${r}`) }
+          : {}),
       });
 
       const routeMatched = Array.isArray(res.meta?.matchedTerms)
@@ -401,7 +408,13 @@ export async function runWorktreeE2eQa(options: {
     // Verify SPEC acceptance terms appeared across at least one checked route.
     // In HTTP fallback mode (no Playwright), skip strict text assertions for bare client-rendered
     // SPA mount shells (<div id="root"></div><script ...>) so CSR SPAs don't false-fail.
-    const missingSpecTerms = plan.expectedTerms.filter((term) => !matchedTermsAcrossRoutes.has(term));
+    // Words that belong to a flow step ("Email", the typed value, a result shown after a click) are
+    // checked by the flow itself, and often are not visible text when a route first loads.
+    const flowTerms = new Set(
+      sawPlaywrightRun ? interactiveFlowSteps.flatMap((step) => [step.target, step.value?.trim()]) : [],
+    );
+    const missingSpecTerms = plan.expectedTerms
+      .filter((term) => !matchedTermsAcrossRoutes.has(term) && !flowTerms.has(term));
     if (plan.expectedTerms.length > 0 && missingSpecTerms.length > 0) {
       const isBareClientSpaFallback = !sawPlaywrightRun && matchedTermsAcrossRoutes.size === 0 && allHttpRoutesAreSpaShell;
       if (isBareClientSpaFallback) {

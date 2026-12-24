@@ -940,8 +940,14 @@ export const runFactoryMergeTrain = (pipelineId: string, stage?: number) =>
     body: JSON.stringify(stage !== undefined ? { stage } : {}),
   });
 
-export const deliverFactoryPr = (pipelineId: string, data?: { title?: string; body?: string; draft?: boolean }) =>
-  request<{ ok: true; prUrl: string; branch: string }>(`/factory/${pipelineId}/deliver`, {
+export const deliverFactoryPr = (pipelineId: string, data?: { title?: string; body?: string; draft?: boolean; includeVideo?: boolean }) =>
+  request<{
+    ok: true;
+    prUrl: string;
+    branch: string;
+    created: boolean;
+    video?: { url: string | null; checksPassed: boolean; error?: string };
+  }>(`/factory/${pipelineId}/deliver`, {
     method: 'POST',
     body: JSON.stringify(data ?? {}),
   });

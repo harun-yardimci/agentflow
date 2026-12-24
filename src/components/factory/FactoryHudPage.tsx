@@ -108,6 +108,7 @@ export function FactoryHudPage({
   );
   const [hudMode, setHudMode] = useState<HudMode>('reactor');
   const [reactorLayout, setReactorLayout] = useState<'reactor' | 'dag'>('reactor');
+  const [includePrVideo, setIncludePrVideo] = useState(false);
   const [deliveryTab, setDeliveryTab] = useState<'preview' | 'git'>('preview');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [showAddTask, setShowAddTask] = useState(false);
@@ -319,8 +320,14 @@ export function FactoryHudPage({
     const targetPid = pipeline.id;
     await withBusy('pr', async () => {
       try {
-        const res = await api.deliverFactoryPr(targetPid);
-        flashToast(`PR created: ${res.prUrl}`);
+        const res = await api.deliverFactoryPr(targetPid, { includeVideo: includePrVideo });
+        const video = !res.video
+          ? ''
+          : res.video.error
+            ? ` ${res.video.error}`
+            : res.video.checksPassed ? ' Video added.' : ' Video added. Browser checks failed during the recording.';
+        flashToast(`${res.created ? 'PR created' : 'PR updated'}: ${res.prUrl}${video && '.'}${video}`);
+        setIncludePrVideo(false);
       } catch (err) {
         flashToast(err instanceof Error ? err.message : 'PR delivery failed');
       }
@@ -1500,8 +1507,21 @@ export function FactoryHudPage({
                         onClick={() => void handleDeliverPr()}
                         type="button"
                       >
-                        {isBusy('pr') ? 'Opening PR...' : 'Create GitHub PR'}
+                        {isBusy('pr') ? (includePrVideo ? 'Recording video...' : 'Opening PR...') : 'Create GitHub PR'}
                       </button>
+                      <label
+                        className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300"
+                        title="Records the app once from the integration branch and links the video in the PR. The local copy is deleted after upload. Needs Playwright."
+                      >
+                        <input
+                          checked={includePrVideo}
+                          className="h-3.5 w-3.5 cursor-pointer accent-sky-400"
+                          disabled={isBusy('pr')}
+                          onChange={(e) => setIncludePrVideo(e.target.checked)}
+                          type="checkbox"
+                        />
+                        Add test video
+                      </label>
                       <button
                         className="cursor-pointer rounded-full border border-violet-400/40 bg-violet-500/15 px-4 py-1.5 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-50"
                         disabled={isBusy('pr_sync')}

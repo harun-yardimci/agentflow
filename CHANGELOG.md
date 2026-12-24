@@ -20,16 +20,24 @@ and AgentFlow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   If no reviewer can answer, the task is not approved. New autopilot and
   gates-only pipelines get this gate by default; add `ai_review` to others in
   the factory view or over MCP. Review cost counts toward the pipeline budget.
+- **Optional test video on delivery PRs.** Tick "Add test video" next to
+  "Create GitHub PR", or pass `includeVideo: true` to the deliver endpoint, to
+  record the integration branch in the browser and link the video in a PR
+  comment. Off by default. The local copy is deleted after upload. Needs
+  Playwright.
 - **Gate control over MCP.** `create_pipeline` accepts `gates`, `autoGates` and
   `autonomyMode`, `update_pipeline` accepts `autonomyMode`, and new tools list,
   add, detect and delete verification gates.
 
 ### Changed
 
+- Creating a delivery PR again updates the open PR instead of failing.
 - Tasks that complete without a gate now show as unverified instead of done.
 
 ### Fixed
 
+- Browser QA no longer fails a working app because field names and typed values
+  quoted in an interactive acceptance criterion are not visible page text.
 - Command and artifact gates without a command or path are rejected. They
   always passed before.
 
