@@ -25,6 +25,13 @@ and AgentFlow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   record the integration branch in the browser and link the video in a PR
   comment. Off by default. The local copy is deleted after upload. Needs
   Playwright.
+- **From PR to merge.** "After opening" next to "Create GitHub PR" lets AgentFlow
+  follow the PR. "Fix CI and reviews" starts one fix task for failed checks,
+  merge conflicts and changes requested by people with access to the
+  repository, and pushes the result. "Fix, then merge when CI passes" also
+  merges, only when at least one check ran, none failed and no rule of the
+  repository objects. Off by default. When it cannot continue it asks for you in
+  the inbox, Telegram and Slack. Also available over MCP.
 - **Gate control over MCP.** `create_pipeline` accepts `gates`, `autoGates` and
   `autonomyMode`, `update_pipeline` accepts `autonomyMode`, and new tools list,
   add, detect and delete verification gates.
@@ -32,6 +39,8 @@ and AgentFlow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Changed
 
 - Creating a delivery PR again updates the open PR instead of failing.
+- PR reviews and comments from people without access to the repository no longer
+  start fix tasks. In a public repository anyone could instruct an agent before.
 - Tasks that complete without a gate now show as unverified instead of done.
 
 ### Fixed

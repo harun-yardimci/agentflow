@@ -13,6 +13,8 @@ const NOTIFY_EVENTS = [
   'task:approval_needed',
   'pipeline:completed',
   'pipeline:failed',
+  'delivery:attention',
+  'delivery:merged',
 ] as const;
 
 type NotifyEvent = typeof NOTIFY_EVENTS[number];
@@ -110,6 +112,14 @@ export function formatMessage(event: NotifyEvent, data: EventMap[NotifyEvent & k
         emoji: '\ud83d\udea8',
         text: `Pipeline "${d.pipelineName}" failed`,
       };
+    }
+    case 'delivery:attention': {
+      const d = data as EventMap['delivery:attention'];
+      return { emoji: '\u26a0\ufe0f', text: `PR #${d.prNumber} of "${d.pipelineName}" needs you\n\u2022 ${d.detail}\n\u2022 ${d.prUrl}` };
+    }
+    case 'delivery:merged': {
+      const d = data as EventMap['delivery:merged'];
+      return { emoji: '\ud83d\ude80', text: `PR #${d.prNumber} of "${d.pipelineName}" was merged\n\u2022 ${d.prUrl}` };
     }
     default:
       return { emoji: '\u2139\ufe0f', text: `Event: ${event}` };

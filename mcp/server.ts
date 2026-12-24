@@ -1151,6 +1151,55 @@ export function createMcpServer(): McpServer {
     },
   );
 
+  // The server watches the PR and starts fix tasks, so these need it running.
+  const callDeliveryApi = async (pipelineId: string, path: 'deliver' | 'delivery', method = 'GET', body?: unknown) => {
+    try {
+      const res = await fetch(`${API_BASE}/factory/${encodeURIComponent(pipelineId)}/${path}`, {
+        method,
+        headers: buildInternalApiHeaders(),
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const payload = await res.json() as { error?: string } | null;
+      return res.ok
+        ? { content: [{ type: 'text' as const, text: JSON.stringify(payload, null, 2) }] }
+        : { content: [{ type: 'text' as const, text: `Error: ${payload?.error ?? `HTTP ${res.status}`}` }], isError: true };
+    } catch (err) {
+      return { content: [{ type: 'text' as const, text: `Error: AgentFlow server is not reachable: ${(err as Error).message}` }], isError: true };
+    }
+  };
+  const followUpDescription = 'After the PR opens: none, fix (start fix tasks for failed CI, conflicts and requested changes), or merge (fix, then merge once every CI check has passed)';
+
+  server.tool(
+    'deliver_pull_request',
+    'Push the integration branch and open its GitHub PR, or update the open one. Can also fix CI failures and merge the PR when CI passes',
+    {
+      pipelineId: z.string().describe('Pipeline / Factory ID'),
+      title: z.string().max(300).optional(),
+      body: z.string().max(50_000).optional(),
+      draft: z.boolean().optional(),
+      includeVideo: z.boolean().optional().describe('Record a test video and link it in the PR'),
+      followUp: z.enum(['none', 'fix', 'merge']).optional().describe(followUpDescription),
+    },
+    ({ pipelineId, ...options }) => callDeliveryApi(pipelineId, 'deliver', 'POST', options),
+  );
+
+  server.tool(
+    'get_delivery',
+    'Get the delivery PR of a pipeline and what AgentFlow is doing with it',
+    { pipelineId: z.string().describe('Pipeline / Factory ID') },
+    ({ pipelineId }) => callDeliveryApi(pipelineId, 'delivery'),
+  );
+
+  server.tool(
+    'set_delivery_follow_up',
+    'Change what AgentFlow does with the open delivery PR of a pipeline',
+    {
+      pipelineId: z.string().describe('Pipeline / Factory ID'),
+      followUp: z.enum(['none', 'fix', 'merge']).describe(followUpDescription),
+    },
+    ({ pipelineId, followUp }) => callDeliveryApi(pipelineId, 'delivery', 'PUT', { followUp }),
+  );
+
   server.tool(
     'steer_task',
     'Interrupt an active task cleanly mid-run and resume it on its existing worktree with a new steering directive',

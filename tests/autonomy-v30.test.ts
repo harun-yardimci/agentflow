@@ -535,7 +535,7 @@ srv.listen(port, '127.0.0.1');
       payload: {
         action: 'submitted',
         repository: { full_name: 'acme/app' },
-        review: { state: 'changes_requested', body: 'Please handle null currency codes cleanly.', user: { login: 'alice' } },
+        review: { state: 'changes_requested', body: 'Please handle null currency codes cleanly.', user: { login: 'alice' }, author_association: 'OWNER' },
         pull_request: { number: 77, head: { ref: 'pipeline/p_pr' } },
       } as never,
       autoStartOverride: false,
@@ -556,6 +556,7 @@ srv.listen(port, '127.0.0.1');
           line: 42,
           diff_hunk: '@@ -40,3 +40,3 @@\n-if (a === b)',
           user: { login: 'bob' },
+          author_association: 'COLLABORATOR',
         },
         pull_request: { number: 77, head: { ref: 'pipeline/p_pr' } },
       } as never,

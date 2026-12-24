@@ -124,6 +124,8 @@ export interface EventMap {
     fixerTaskId: string | null;
     summary: string;
   };
+  'delivery:attention': PipelineEvent & { prNumber: number; prUrl: string; detail: string };
+  'delivery:merged': PipelineEvent & { prNumber: number; prUrl: string; detail: string };
   'eval:completed': {
     evalId: string;
     suiteName: string;
